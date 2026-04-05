@@ -1,0 +1,30 @@
+data:
+  # The list of informative sensors (dropped 7 flatlined sensors for better performance)
+  features: [
+    'setting_1', 'setting_2', 
+    'sensor_2', 'sensor_3', 'sensor_4', 'sensor_6', 'sensor_7', 
+    'sensor_8', 'sensor_9', 'sensor_11', 'sensor_12', 'sensor_13', 
+    'sensor_14', 'sensor_15', 'sensor_17', 'sensor_20', 'sensor_21'
+  ]
+  # The length of the sliding window (number of past cycles) to look at 
+  sequence_length: 40
+  # Maximum cap on RUL to improve early-life prediction stability 
+  rul_max_cap: 125
+  # Which CMAPSS sub-dataset to use (FD001 to FD004)
+  dataset_name: "FD001"
+
+training:
+  # The deep learning model to run (choose "lstm" or "cnn_lstm")
+  model_type: "cnn_lstm"
+  # How many sequences to process at once during training
+  batch_size: 64
+  # The learning rate for the optimizer
+  learning_rate: 0.001
+  # The number of full passes over the training data
+  epochs: 50
+  # Percentage of neurons to drop during training to avoid overfitting
+  dropout_rate: 0.2
+
+system:
+  # Set the random seed to make results reproducible 
+  seed: 42
