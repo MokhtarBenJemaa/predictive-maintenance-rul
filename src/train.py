@@ -148,7 +148,9 @@ def train_pipeline() -> None:
     # Ensure the directory exists to save output weights safely
     os.makedirs("models", exist_ok=True)
     best_val_loss = float('inf')
-    
+    early_stop_patience = train_cfg.get('early_stopping_patience', 15)
+    patience_counter = 0
+
     # 8. Main Training Loop
     print("\nStarting Epoch Iterations...")
     for epoch in range(1, train_cfg['epochs'] + 1):
@@ -208,6 +210,7 @@ def train_pipeline() -> None:
         # 9. Track, Document, and Save the Best Performant Checkpoint
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
+            patience_counter = 0
             checkpoint_path = os.path.join("models", "best_model.pth")
             torch.save({
                 'epoch': epoch,
@@ -215,7 +218,13 @@ def train_pipeline() -> None:
                 'optimizer_state_dict': optimizer.state_dict(),
                 'best_val_loss': best_val_loss
             }, checkpoint_path)
-            
+            print(f"  --> New best model saved at epoch {epoch} (val NASA loss: {best_val_loss:.4f})")
+        else:
+            patience_counter += 1
+            if patience_counter >= early_stop_patience:
+                print(f"\nEarly stopping triggered: no improvement for {early_stop_patience} consecutive epochs.")
+                break
+
     # 10. Conclusion and Test Redirection
     print("\nTraining Complete!")
     print(f"Best recorded validation NASA loss: {best_val_loss:.4f}. Checkpoint securely saved to models/best_model.pth")

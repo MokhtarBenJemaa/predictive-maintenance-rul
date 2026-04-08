@@ -24,6 +24,8 @@ training:
   epochs: 50
   # Percentage of neurons to drop during training to avoid overfitting
   dropout_rate: 0.2
+  # Number of epochs with no val improvement before stopping training early
+  early_stopping_patience: 15
 
 system:
   # Set the random seed to make results reproducible 
