@@ -1,32 +1,18 @@
-/* Engine Detail Page */
+/* Engine Detail: one holdout test engine (GET /api/engines/<unit>) */
+import { useApi } from '../api.js';
+import { fmtSigned } from '../utils.js';
+import { DATASET_FACTS, FIELD_BY_ID, PREDICTED_COLOR, SERIES_COLORS, TRUE_COLOR } from '../fields.js';
+import { Legend, LineChart, RulGauge } from './charts.jsx';
+import { ApiError, Loading, StatusBadge } from './common.jsx';
 
-function StatusBadgeLarge({ status, predRul }) {
-  const map = {
-    critical: { label: 'CRITICAL', icon: '⛔', msg: `${predRul} flights remaining — immediate action` },
-    warning: { label: 'WARNING', icon: '⚠', msg: `${predRul} flights remaining — schedule maintenance` },
-    healthy: { label: 'NOMINAL', icon: '✓', msg: `${predRul} flights remaining — operating normally` },
-  };
-  const m = map[status];
-  return (
-    <div className={`badge-large ${status}`}>
-      <span style={{ fontSize: 16 }}>{m.icon}</span>
-      <span>{m.label} — {m.msg}</span>
-    </div>
-  );
-}
+// Channels with the clearest degradation trend in FD001/FD003 (each scaled to its own range below)
+const TREND_SENSORS = ['sensor_4', 'sensor_11', 'sensor_12'];
 
-function DetailKpi({ icon, label, value, unit, foot, kind }) {
+function DetailKpi({ label, value, unit, foot, color }) {
   return (
     <div className="card kpi" style={{ padding: '20px 22px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ fontSize: 14 }}>{icon}</span>
-        <div className="kpi-label">{label}</div>
-      </div>
-      <div className={kind === 'crit' ? 'kpi-value' : kind === 'warn' ? 'kpi-value' : kind === 'ok' ? 'kpi-value' : 'kpi-value'}
-        style={{
-          color: kind === 'info' ? '#3B82F6' : kind === 'ok' ? '#10B981' : kind === 'warn' ? '#F59E0B' : kind === 'crit' ? '#EF4444' : '#E5ECF6',
-          fontSize: 44, marginTop: 12
-        }}>
+      <div className="kpi-label">{label}</div>
+      <div className="kpi-value" style={{ color: color || '#E5ECF6', fontSize: 44, marginTop: 12 }}>
         {value} <span style={{ fontSize: 16, color: 'var(--text-dim)', fontFamily: 'Inter, sans-serif', fontWeight: 400 }}>{unit}</span>
       </div>
       <div className="kpi-foot" style={{ marginTop: 12 }}>{foot}</div>
@@ -34,200 +20,201 @@ function DetailKpi({ icon, label, value, unit, foot, kind }) {
   );
 }
 
-function MaintenanceRec({ status }) {
-  const recs = {
-    critical: {
-      title: 'Immediate Action Required',
-      msg: 'Schedule engine removal within 30 cycles. Coordinate with maintenance ops and route aircraft to nearest service base. Initiate replacement procurement now.',
-      actions: ['Schedule removal', 'Notify ops'],
-    },
-    warning: {
-      title: 'Schedule Maintenance',
-      msg: 'Plan inspection within the next 2 months (≈ 60 flight cycles). Sensor 11 and Sensor 15 trends indicate HPC degradation consistent with end-of-life behavior. Early prediction provides safe lead time.',
-      actions: ['Schedule inspection', 'View sensor trends'],
-    },
-    healthy: {
-      title: 'Engine Nominal',
-      msg: 'No immediate action required. Next recommended check in 60 cycles. All sensor readings within expected operating envelope.',
-      actions: ['Add to next check cycle'],
-    },
-  };
-  const r = recs[status];
-  const icons = { critical: '⛔', warning: '⚠', healthy: '✓' };
-
+function Recommendation({ status, typicalError }) {
+  const text = {
+    critical: `Fewer than 30 cycles predicted. Plan engine removal or overhaul now: with a typical error of ±${typicalError} cycles, the real margin may be smaller.`,
+    warning: `Plan an inspection before the predicted RUL runs out, keeping at least ±${typicalError} cycles of margin for model error.`,
+    healthy: 'No action needed yet. Keep monitoring: predictions become more precise as the engine approaches end of life.',
+  }[status];
+  const title = { critical: 'Act now', warning: 'Schedule maintenance', healthy: 'Engine nominal' }[status];
+  const icon = { critical: '⛔', warning: '⚠', healthy: '✓' }[status];
   return (
     <div className={`alert-box ${status}`}>
-      <div className="alert-icon" style={{ fontSize: 20 }}>{icons[status]}</div>
+      <div className="alert-icon" style={{ fontSize: 20 }}>{icon}</div>
       <div style={{ flex: 1 }}>
-        <div className="alert-title">{r.title}</div>
-        <div className="alert-msg">{r.msg}</div>
-        <div className="alert-actions">
-          {r.actions.map((a, i) => (
-            <button key={i} className={`btn ${i === 0 ? (status === 'critical' ? 'danger' : 'primary') : ''}`}>{a}</button>
-          ))}
-        </div>
+        <div className="alert-title">{title}</div>
+        <div className="alert-msg">{text}</div>
       </div>
     </div>
   );
 }
 
-function EngineDetail({ engineId, onBack }) {
-  const engine = window.AERO.ENGINES.find(e => e.id === engineId) || window.AERO.ENGINES[41];
-  const status = engine.status;
-  const errLabel = engine.error === 0 ? 'On target' : engine.error > 0 ? `+${engine.error} flights late` : `${engine.error} flights early`;
-  const errKind = engine.error <= 0 ? 'ok' : engine.error <= 5 ? 'warn' : 'crit';
-  const errNote = engine.error <= 0 ? 'Safe — early prediction' : engine.error <= 5 ? 'Acceptable margin' : 'Late prediction — risk';
+const SMOOTH = 10;
 
-  const traces = window.AERO.SENSOR_TRACES;
-  const sensorSeries = [
-    { label: traces.s11.label, color: traces.s11.color, data: traces.s11.data },
-    { label: traces.s14.label, color: traces.s14.color, data: traces.s14.data },
-    { label: traces.s15.label, color: traces.s15.color, data: traces.s15.data },
-  ];
+/** Trailing moving average: raw sensor readings are noisy, the trend is what matters. */
+function movingAverage(values, k = SMOOTH) {
+  let sum = 0;
+  return values.map((v, i) => {
+    sum += v;
+    if (i >= k) sum -= values[i - k];
+    return sum / Math.min(i + 1, k);
+  });
+}
+
+function scaleToOwnRange(values) {
+  const lo = Math.min(...values), hi = Math.max(...values);
+  return values.map((v) => (hi > lo ? (v - lo) / (hi - lo) : 0.5));
+}
+
+const shortLabel = (id) => {
+  const m = /\(([^)]+)\)\s*$/.exec(FIELD_BY_ID[id]?.label ?? '');
+  return m ? `${id} (${m[1]})` : id;
+};
+
+export default function EngineDetail({ engineId, onBack, onSelect }) {
+  const engine = useApi(`/engines/${engineId}`);
+  const fleet = useApi('/fleet');
+  const health = useApi('/health');
+
+  const units = fleet.data?.engines.map((e) => e.unit) ?? [];
+  const pos = units.indexOf(engineId);
+  const header = (
+    <div className="page-head">
+      <div>
+        <div className="back-link" onClick={onBack}>← Back to Fleet Overview</div>
+        <h1 className="page-title">Engine #{String(engineId).padStart(3, '0')} — Detailed Analysis</h1>
+        {engine.data && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
+            <StatusBadge status={engine.data.status} />
+            <span className="mono" style={{ fontSize: 12, color: 'var(--text-dim)' }}>{engine.data.n_cycles} recorded cycles</span>
+          </div>
+        )}
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <button className="btn" disabled={pos <= 0} onClick={() => onSelect(units[pos - 1])}>‹ Prev</button>
+        <select className="select" aria-label="Choose engine" value={engineId} onChange={(e) => onSelect(Number(e.target.value))}>
+          {(units.length ? fleet.data.engines : [{ unit: engineId, status: '' }]).map((e) => (
+            <option key={e.unit} value={e.unit}>Engine #{e.unit}{e.status ? ` · ${e.status}` : ''}</option>
+          ))}
+        </select>
+        <button className="btn" disabled={pos < 0 || pos >= units.length - 1} onClick={() => onSelect(units[pos + 1])}>Next ›</button>
+      </div>
+    </div>
+  );
+
+  if (engine.loading) return <div>{header}<Loading label="Loading engine…" /></div>;
+  if (engine.error) return <div>{header}<ApiError message={engine.error} /></div>;
+
+  const e = engine.data;
+  const seqLen = health.data?.sequence_length ?? 40;
+  const dataset = health.data?.dataset;
+  const facts = DATASET_FACTS[dataset] || {};
+  const late = e.error > 0;
+  const trajectory = {
+    x: e.trajectory.map((t) => t.cycle),
+    series: [
+      { label: 'Predicted RUL', color: PREDICTED_COLOR, data: e.trajectory.map((t) => t.predicted_rul) },
+      { label: 'True RUL', color: TRUE_COLOR, data: e.trajectory.map((t) => t.true_rul) },
+    ],
+  };
+  const sensorSeries = TREND_SENSORS.map((id, i) => ({
+    label: shortLabel(id),
+    color: SERIES_COLORS[i],
+    data: scaleToOwnRange(movingAverage(e.sensors[id])),
+    raw: e.sensors[id],
+    unit: FIELD_BY_ID[id]?.unit,
+  }));
+  const n = e.cycles.length;
+  const spec = health.data?.model;
 
   return (
     <div data-screen-label="02 Engine Detail">
-      <div className="page-head">
-        <div>
-          <div className="back-link" onClick={onBack}>← Back to Fleet Overview</div>
-          <h1 className="page-title">Engine #{String(engine.id).padStart(3, '0')} — Detailed Analysis</h1>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
-            <StatusBadgeLarge status={status} predRul={engine.predRul} />
-            <span className="mono" style={{ fontSize: 12, color: 'var(--text-dim)' }}>last update · {engine.lastChecked}m ago</span>
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button className="btn">⤓ Download Report</button>
-          <button className="btn primary">Re-run Inference</button>
-        </div>
-      </div>
+      {header}
 
-      {/* KPI row */}
       <div className="grid grid-3" style={{ marginBottom: 16 }}>
-        <DetailKpi
-          icon="🔮"
-          label="AI Predicted RUL"
-          value={engine.predRul} unit="flights"
-          foot={<><span style={{color:'#93C5FD'}}>● CNN-BiLSTM</span><span style={{color:'var(--text-mute)'}}>confidence: 0.91</span></>}
-          kind="info"
-        />
-        <DetailKpi
-          icon="🎯"
-          label="True RUL (ground truth)"
-          value={engine.trueRul} unit="flights"
-          foot={<><span style={{color:'#6EE7B7'}}>● NASA test set</span></>}
-          kind="ok"
-        />
-        <DetailKpi
-          icon="⚖️"
-          label="Prediction Error"
-          value={engine.error > 0 ? `+${engine.error}` : engine.error}
-          unit={errLabel}
-          foot={<><span style={{ color: errKind === 'ok' ? '#6EE7B7' : errKind === 'warn' ? '#FCD34D' : '#FCA5A5' }}>● {errNote}</span></>}
-          kind={errKind}
-        />
+        <DetailKpi label="Predicted RUL" value={e.predicted_rul} unit="cycles" color={PREDICTED_COLOR}
+          foot={<span style={{ color: 'var(--text-dim)' }}>typical error ± {e.typical_error} cycles</span>} />
+        <DetailKpi label="True RUL (official answer)" value={e.true_rul} unit="cycles" color={TRUE_COLOR}
+          foot={<span style={{ color: 'var(--text-dim)' }}>from the NASA test set answer key</span>} />
+        <DetailKpi label="Prediction error" value={fmtSigned(e.error, 1)} unit="cycles"
+          foot={<span style={{ color: late ? '#FCA5A5' : '#6EE7B7' }}>
+            {e.error === 0 ? 'exact' : late ? '● predicted too late (risky side)' : '● predicted early (safe side)'}
+            {Math.abs(e.error) <= e.typical_error ? ' · within typical error' : ' · larger than typical'}
+          </span>} />
       </div>
 
-      {/* Sensor degradation */}
+      {n < seqLen && (
+        <div className="note warn" style={{ marginBottom: 16 }}>
+          Only {n} cycles are recorded for this engine; the model reads {seqLen}. The history is padded by repeating
+          its first cycle, so this prediction is less reliable than usual.
+        </div>
+      )}
+
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="card-head">
           <div>
-            <h3 className="card-title">Sensor Degradation Trend — Final 40 Cycles</h3>
-            <div className="card-sub">Normalized readings from the 3 most informative sensors</div>
-          </div>
-          <div className="legend">
-            {sensorSeries.map((s, i) => (
-              <div key={i} className="legend-item">
-                <span className="legend-swatch" style={{ background: s.color }} />
-                {s.label}
-              </div>
-            ))}
-            <div className="legend-item">
-              <span className="legend-swatch" style={{ background: 'rgba(239,68,68,0.25)', border: '1px dashed rgba(239,68,68,0.5)' }} />
-              Last 10 cycles
+            <h3 className="card-title">What the Model Said Over This Engine's History</h3>
+            <div className="card-sub">
+              Prediction after each recorded cycle vs the true remaining life. Training capped RUL at 125, so early in
+              life the model reports about 125 ("healthy") rather than the true, larger number.
             </div>
           </div>
+          <Legend items={trajectory.series.map((s) => ({ label: s.label, color: s.color, kind: 'line' }))} />
         </div>
         <div className="card-body">
-          <LineChart
-            series={sensorSeries}
-            yMax={1} yMin={0}
-            xLabel="Cycle (last 40)"
-            yLabel="Normalized value"
-            width={1240} height={320}
-            shadeXRange={[30, 39]}
-            showFill={false}
-          />
+          <LineChart series={trajectory.series} x={trajectory.x} width={1240} height={300} directLabels
+            xLabel="Cycle" yLabel="Remaining cycles" ariaLabel="Predicted and true RUL over the engine's history"
+            refLines={[{ y: 30, label: 'critical < 30', color: '#EF4444' }, { y: 60, label: 'warning < 60', color: '#F59E0B' }]} />
         </div>
       </div>
 
-      {/* Confidence + metadata side by side */}
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="card-head">
+          <div>
+            <h3 className="card-title">Sensor Trends</h3>
+            <div className="card-sub">
+              {SMOOTH}-cycle moving average, each sensor scaled to its own range over this engine (hover for the raw
+              reading). Shaded: the last {Math.min(seqLen, n)} cycles the model reads.
+            </div>
+          </div>
+          <Legend items={sensorSeries.map((s) => ({ label: s.label, color: s.color, kind: 'line' }))} />
+        </div>
+        <div className="card-body">
+          <LineChart series={sensorSeries} x={e.cycles} yMax={1} yMin={0} width={1240} height={280}
+            xLabel="Cycle" yLabel="Relative value" formatY={(v) => v.toFixed(2)} ariaLabel="Sensor trends over the engine's history"
+            shade={{ from: Math.max(0, n - seqLen), to: n - 1, label: 'model input window' }} />
+        </div>
+      </div>
+
       <div className="grid grid-2" style={{ marginBottom: 16 }}>
         <div className="card">
           <div className="card-head">
             <div>
-              <h3 className="card-title">Model Confidence & RUL Margin</h3>
-              <div className="card-sub">Asymmetric safety: early predictions are safe</div>
+              <h3 className="card-title">Predicted vs True</h3>
+              <div className="card-sub">Shaded band: typical model error (± {e.typical_error} cycles)</div>
             </div>
           </div>
           <div className="card-body">
-            <ConfidenceGauge predicted={engine.predRul} trueVal={engine.trueRul} max={125} />
-            <div style={{
-              marginTop: 12, padding: '10px 14px', borderRadius: 8,
-              background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.2)',
-              fontSize: 12.5, color: '#6EE7B7'
-            }}>
-              <strong>Asymmetric safety margin:</strong> model predicts {Math.abs(engine.error)} flights {engine.error > 0 ? 'late' : 'early'}.
-              {engine.error <= 0 ? ' Maintenance triggered before failure window — safe.' : ' Within acceptable tolerance of NASA Score loss.'}
-            </div>
+            <RulGauge predicted={e.predicted_rul} trueVal={e.true_rul} band={e.typical_error} max={150} />
           </div>
         </div>
         <div className="card">
           <div className="card-head">
             <div>
-              <h3 className="card-title">Engine Metadata</h3>
-              <div className="card-sub">Operational parameters and fault profile</div>
+              <h3 className="card-title">Engine & Model</h3>
+              <div className="card-sub">Where this number comes from</div>
             </div>
           </div>
           <div className="card-body">
             <div className="meta-row">
-              <div className="meta-card">
-                <div className="meta-label">Dataset</div>
-                <div className="meta-value">{engine.dataset}</div>
-              </div>
-              <div className="meta-card">
-                <div className="meta-label">Operating Condition</div>
-                <div className="meta-value">{engine.operatingCondition}</div>
-              </div>
-              <div className="meta-card">
-                <div className="meta-label">Fault Mode</div>
-                <div className="meta-value">{engine.faultMode}</div>
-              </div>
-              <div className="meta-card">
-                <div className="meta-label">Total Cycles</div>
-                <div className="meta-value">{engine.totalCycles}</div>
-              </div>
+              <div className="meta-card"><div className="meta-label">Dataset</div><div className="meta-value">{dataset ?? '—'}</div></div>
+              <div className="meta-card"><div className="meta-label">Operating condition</div><div className="meta-value">{facts.conditions ?? '—'}</div></div>
+              <div className="meta-card"><div className="meta-label">Fault mode(s)</div><div className="meta-value">{facts.faults ?? '—'}</div></div>
+              <div className="meta-card"><div className="meta-label">Recorded cycles</div><div className="meta-value">{n}</div></div>
             </div>
-            <div style={{ marginTop: 16, padding: 14, borderRadius: 10, background: 'var(--panel-2)', border: '1px solid var(--line)' }}>
-              <div className="meta-label" style={{ marginBottom: 8 }}>Inference Pipeline</div>
-              <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-dim)', lineHeight: 1.8 }}>
-                <div>→ ingest: 21 sensors × 30 cycles (window)</div>
-                <div>→ normalize: min-max per sensor</div>
-                <div>→ infer: CNN-BiLSTM (4.2M params)</div>
-                <div>→ predict: <span style={{ color: '#93C5FD' }}>RUL = {engine.predRul} cycles</span></div>
-                <div>→ latency: <span style={{ color: '#6EE7B7' }}>23ms</span></div>
+            {spec && (
+              <div className="pipeline mono">
+                <div>→ input: {spec.input_size} channels × last {seqLen} cycles</div>
+                <div>→ normalize: min-max, fitted on training engines only</div>
+                <div>→ model: {spec.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'} · hidden {spec.hidden_size} · {spec.num_layers} layers · {health.data.n_parameters.toLocaleString()} parameters</div>
+                <div>→ output: <span style={{ color: '#93C5FD' }}>RUL = {e.predicted_rul} cycles</span></div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Maintenance recommendation */}
-      <MaintenanceRec status={status} />
+      <Recommendation status={e.status} typicalError={e.typical_error} />
     </div>
   );
 }
-
-window.EngineDetail = EngineDetail;
-
-export default EngineDetail;

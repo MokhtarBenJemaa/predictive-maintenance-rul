@@ -1,93 +1,54 @@
-/* Manual Telemetry Input — Predict Page */
+/* Predict: RUL from an engine's recent sensor history (POST /api/predict) */
+import { useState } from 'react';
+import { getJson, postJson, useApi } from '../api.js';
+import { downloadText, engineCycles, parseCycles, toCsv } from '../utils.js';
+import { FLOW_BLEED_SENSORS, SETTING_FIELDS, TEMP_PRESSURE_SENSORS } from '../fields.js';
+import { RulGauge } from './charts.jsx';
+import { ApiError, Loading } from './common.jsx';
 
-// === Field definitions ===
-const SETTING_FIELDS = [
-  { id: 'setting_1', label: 'Throttle Resolver Angle', unit: 'TRA', range: '0.0 – 42.0', nominal: '40.0', active: true },
-  { id: 'setting_2', label: 'Flight Altitude', unit: '×1e4 ft', range: '0.00 – 0.84', nominal: '0.84', active: true },
-  { id: 'setting_3', label: 'Mach Number', unit: 'M', range: '0.0 – 100.0', nominal: '—', active: false },
-];
-
-const TEMP_PRESSURE_SENSORS = [
-  { id: 'sensor_1', label: 'Total temp — fan inlet (T2)', unit: '°R', nominal: '518.67', active: false },
-  { id: 'sensor_2', label: 'Total temp — LPC outlet (T24)', unit: '°R', nominal: '642.78', active: true },
-  { id: 'sensor_3', label: 'Total temp — HPC outlet (T30)', unit: '°R', nominal: '1589.21', active: true },
-  { id: 'sensor_4', label: 'Total temp — LPT outlet (T50)', unit: '°R', nominal: '1405.94', active: true },
-  { id: 'sensor_5', label: 'Pressure — fan inlet (P2)', unit: 'psia', nominal: '14.62', active: false },
-  { id: 'sensor_6', label: 'Total pressure — bypass duct (P15)', unit: 'psia', nominal: '21.61', active: true },
-  { id: 'sensor_7', label: 'Total pressure — HPC outlet (P30)', unit: 'psia', nominal: '553.31', active: true },
-  { id: 'sensor_8', label: 'Physical fan speed (Nf)', unit: 'rpm', nominal: '2388.07', active: true },
-  { id: 'sensor_9', label: 'Physical core speed (Nc)', unit: 'rpm', nominal: '9054.21', active: true },
-  { id: 'sensor_10', label: 'Engine pressure ratio (EPR)', unit: '—', nominal: '1.30', active: false },
-  { id: 'sensor_11', label: 'Static pressure — HPC outlet (Ps30)', unit: 'psia', nominal: '47.45', active: true },
-];
-
-const FLOW_BLEED_SENSORS = [
-  { id: 'sensor_12', label: 'Fuel flow / Ps30 ratio (phi)', unit: 'pps/psia', nominal: '521.72', active: true },
-  { id: 'sensor_13', label: 'Corrected fan speed (NRf)', unit: 'rpm', nominal: '2388.06', active: true },
-  { id: 'sensor_14', label: 'Corrected core speed (NRc)', unit: 'rpm', nominal: '8138.93', active: true },
-  { id: 'sensor_15', label: 'Bypass ratio (BPR)', unit: '—', nominal: '8.42', active: true },
-  { id: 'sensor_16', label: 'Burner fuel-air ratio (farB)', unit: '—', nominal: '0.03', active: false },
-  { id: 'sensor_17', label: 'Bleed enthalpy (htBleed)', unit: '—', nominal: '392', active: true },
-  { id: 'sensor_18', label: 'Demanded fan speed (Nf_dmd)', unit: 'rpm', nominal: '2388', active: false },
-  { id: 'sensor_19', label: 'Demanded corrected fan speed', unit: 'rpm', nominal: '100.00', active: false },
-  { id: 'sensor_20', label: 'HPT coolant bleed (W31)', unit: 'lbm/s', nominal: '39.07', active: true },
-  { id: 'sensor_21', label: 'LPT coolant bleed (W32)', unit: 'lbm/s', nominal: '23.42', active: true },
-];
-
-// Realistic example readings for "Engine #42 last cycle" (warning state)
-const EXAMPLE_VALUES = {
-  setting_1: '41.8', setting_2: '0.84', setting_3: '',
-  sensor_1: '', sensor_2: '643.41', sensor_3: '1595.74', sensor_4: '1418.32',
-  sensor_5: '', sensor_6: '21.61', sensor_7: '551.18', sensor_8: '2388.15',
-  sensor_9: '9061.83', sensor_10: '', sensor_11: '48.20',
-  sensor_12: '519.85', sensor_13: '2388.10', sensor_14: '8147.62',
-  sensor_15: '8.47', sensor_16: '', sensor_17: '395', sensor_18: '',
-  sensor_19: '', sensor_20: '38.74', sensor_21: '23.21',
+const STATUS_META = {
+  healthy: { icon: '✓', label: 'HEALTHY', color: '#10B981', soft: 'rgba(16,185,129,0.10)', border: 'rgba(16,185,129,0.3)', tone: '#6EE7B7' },
+  warning: { icon: '⚠', label: 'WARNING', color: '#F59E0B', soft: 'rgba(245,158,11,0.10)', border: 'rgba(245,158,11,0.3)', tone: '#FCD34D' },
+  critical: { icon: '⛔', label: 'CRITICAL', color: '#EF4444', soft: 'rgba(239,68,68,0.10)', border: 'rgba(239,68,68,0.3)', tone: '#FCA5A5' },
 };
 
-// === Field component ===
-function TelemetryField({ field, value, onChange }) {
-  const [tip, setTip] = React.useState(false);
+const RECOMMENDATION = {
+  critical: 'Fewer than 30 cycles predicted: plan engine removal or overhaul now.',
+  warning: 'Plan an inspection before the predicted RUL runs out, keeping the typical error as margin.',
+  healthy: 'No action needed yet. Keep monitoring.',
+};
 
+function TelemetryField({ field, active, value, onChange }) {
+  const invalid = active && value !== undefined && value !== '' && !Number.isFinite(Number(value));
   return (
-    <div className={`tf ${field.active ? 'tf-active' : 'tf-inactive'}`}
-      onMouseEnter={() => !field.active && setTip(true)}
-      onMouseLeave={() => setTip(false)}>
+    <div className={`tf ${active ? 'tf-active' : 'tf-inactive'}`} title={active ? undefined : 'Not used by the model (flat in the training data)'}>
       <div className="tf-label">
         <span className="mono tf-id">{field.id}</span>
         <span className="tf-desc">{field.label}</span>
-        {!field.active && (
-          <span className="tf-lock" title="Inactive — excluded from AI model">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>
-            </svg>
-          </span>
-        )}
+        {!active && <span className="tf-lock">unused</span>}
       </div>
       <div className="tf-input-wrap">
         <input
           className="tf-input mono"
           type="text"
-          value={value || ''}
+          inputMode="decimal"
+          aria-label={field.id}
+          aria-invalid={invalid}
+          style={invalid ? { borderColor: '#EF4444' } : undefined}
+          value={value ?? ''}
           onChange={(e) => onChange(field.id, e.target.value)}
-          placeholder={field.active ? field.nominal : '— flatlined —'}
-          disabled={!field.active}
+          placeholder={active ? field.nominal : '— not used —'}
+          disabled={!active}
         />
         <span className="tf-unit mono">{field.unit}</span>
       </div>
-      {tip && !field.active && (
-        <div className="tf-tooltip">
-          This sensor is flatlined across all engines and is excluded from the AI model.
-        </div>
-      )}
     </div>
   );
 }
 
-function Section({ title, hint, badge, fields, values, onChange, defaultOpen = true }) {
-  const [open, setOpen] = React.useState(defaultOpen);
-  const activeCount = fields.filter(f => f.active).length;
-
+function Section({ title, fields, features, values, onChange }) {
+  const [open, setOpen] = useState(true);
+  const activeCount = fields.filter((f) => features.includes(f.id)).length;
   return (
     <div className="t-section">
       <div className="t-section-head" onClick={() => setOpen(!open)}>
@@ -95,16 +56,12 @@ function Section({ title, hint, badge, fields, values, onChange, defaultOpen = t
           <span className="t-section-toggle">{open ? '▾' : '▸'}</span>
           <span className="t-section-title mono">{title}</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span className="t-section-meta mono">{activeCount}/{fields.length} active</span>
-          {badge}
-        </div>
+        <span className="t-section-meta mono">{activeCount}/{fields.length} used by the model</span>
       </div>
-      {hint && open && <div className="t-section-hint mono">{hint}</div>}
       {open && (
         <div className="t-section-body">
-          {fields.map(f => (
-            <TelemetryField key={f.id} field={f} value={values[f.id]} onChange={onChange} />
+          {fields.map((f) => (
+            <TelemetryField key={f.id} field={f} active={features.includes(f.id)} value={values[f.id]} onChange={onChange} />
           ))}
         </div>
       )}
@@ -112,176 +69,144 @@ function Section({ title, hint, badge, fields, values, onChange, defaultOpen = t
   );
 }
 
-// === Output panel ===
-function PlaceholderOutput() {
+function PlaceholderOutput({ nFeatures, seqLen }) {
   return (
     <div className="output-placeholder">
       <div className="op-glyph">
         <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M3 12h4l3-9 4 18 3-9h4"/>
+          <path d="M3 12h4l3-9 4 18 3-9h4" />
         </svg>
       </div>
-      <div className="op-title mono">// AWAITING TELEMETRY INPUT</div>
-      <div className="op-sub">Enter sensor values and click <span className="mono" style={{ color: '#93C5FD' }}>Run AI Prediction</span> to receive a remaining-useful-life estimate.</div>
+      <div className="op-title mono">// AWAITING TELEMETRY</div>
+      <div className="op-sub">Provide sensor readings and click <span className="mono" style={{ color: '#93C5FD' }}>Predict RUL</span>.</div>
       <div className="op-checklist mono">
-        <div>→ 14 active sensors required</div>
-        <div>→ 3 operational settings</div>
-        <div>→ inference latency ≈ 23ms</div>
+        <div>→ {nFeatures} channels per cycle</div>
+        <div>→ best with the last {seqLen}+ consecutive cycles, oldest first</div>
+        <div>→ a single cycle works but roughly doubles the error</div>
       </div>
     </div>
   );
 }
 
 function PredictionOutput({ result, onReset }) {
-  const { status, predRul, confidence, errorEst, sensorContrib } = result;
-  const statusMeta = {
-    healthy: { icon: '✓', label: 'NOMINAL', color: '#10B981', soft: 'rgba(16,185,129,0.10)', border: 'rgba(16,185,129,0.3)', tone: '#6EE7B7' },
-    warning: { icon: '⚠', label: 'WARNING', color: '#F59E0B', soft: 'rgba(245,158,11,0.10)', border: 'rgba(245,158,11,0.3)', tone: '#FCD34D' },
-    critical: { icon: '⛔', label: 'CRITICAL', color: '#EF4444', soft: 'rgba(239,68,68,0.10)', border: 'rgba(239,68,68,0.3)', tone: '#FCA5A5' },
-  }[status];
-
+  const meta = STATUS_META[result.status];
   return (
     <div className="output-result">
-      {/* status banner */}
-      <div className="op-banner" style={{ background: statusMeta.soft, borderColor: statusMeta.border, color: statusMeta.tone }}>
+      <div className="op-banner" style={{ background: meta.soft, borderColor: meta.border, color: meta.tone }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 16 }}>{statusMeta.icon}</span>
-          <span style={{ fontWeight: 600, letterSpacing: '0.04em' }}>{statusMeta.label}</span>
+          <span style={{ fontSize: 16 }}>{meta.icon}</span>
+          <span style={{ fontWeight: 600, letterSpacing: '0.04em' }}>{meta.label}</span>
         </div>
-        <span className="mono" style={{ fontSize: 11, opacity: 0.8 }}>inference · 23ms · v2.4.1</span>
+        <span className="mono" style={{ fontSize: 11, opacity: 0.85 }}>
+          used {result.cycles_used} of {result.cycles_received} cycle{result.cycles_received === 1 ? '' : 's'}
+        </span>
       </div>
 
-      {/* big RUL */}
       <div className="op-rul">
         <div className="kpi-label">Predicted Remaining Useful Life</div>
-        <div className="op-rul-value mono" style={{ color: statusMeta.color }}>
-          {predRul}
-          <span className="op-rul-unit">flights</span>
+        <div className="op-rul-value" style={{ color: meta.color }}>
+          {result.rul}
+          <span className="op-rul-unit">cycles</span>
         </div>
         <div className="op-rul-foot">
-          ≈ {Math.round(predRul * 1.7)} hrs of operation · model confidence <span className="mono" style={{ color: '#93C5FD' }}>{(confidence * 100).toFixed(0)}%</span>
+          typical error ± <span className="mono" style={{ color: '#93C5FD' }}>{result.typical_error}</span> cycles (mean absolute error on the test set)
         </div>
       </div>
 
-      {/* mini gauge */}
       <div style={{ padding: '8px 4px 4px' }}>
-        <ConfidenceGauge predicted={predRul} trueVal={Math.max(0, predRul - errorEst)} max={125} />
+        <RulGauge predicted={result.rul} band={result.typical_error} max={150} />
       </div>
 
-      {/* sensor contributions */}
-      <div className="op-section">
-        <div className="op-section-title mono">// TOP SENSOR CONTRIBUTORS (SHAP)</div>
-        <div className="op-bars">
-          {sensorContrib.map((c, i) => (
-            <div key={i} className="op-bar-row">
-              <div className="op-bar-label mono">{c.id}</div>
-              <div className="op-bar-track">
-                <div className="op-bar-fill" style={{
-                  width: `${Math.abs(c.weight) * 100}%`,
-                  background: c.weight > 0 ? 'rgba(16,185,129,0.55)' : 'rgba(239,68,68,0.55)',
-                  borderColor: c.weight > 0 ? '#10B981' : '#EF4444',
-                }} />
-              </div>
-              <div className="op-bar-val mono" style={{ color: c.weight > 0 ? '#6EE7B7' : '#FCA5A5' }}>
-                {c.weight > 0 ? '+' : ''}{(c.weight * 100).toFixed(0)}%
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
+      {result.warning && <div className="note warn" style={{ margin: '0 20px 12px' }}>{result.warning}</div>}
 
-      {/* recommendation */}
       <div className="op-section" style={{ paddingTop: 6 }}>
         <div className="op-section-title mono">// MAINTENANCE RECOMMENDATION</div>
-        <div className="op-reco" style={{ borderColor: statusMeta.border, background: statusMeta.soft, color: statusMeta.tone }}>
-          {status === 'critical' && 'Immediate engine removal. Schedule replacement within 30 cycles.'}
-          {status === 'warning' && 'Schedule inspection within next 60 cycles. Sensor 11 (Ps30) and Sensor 4 (T50) show end-of-life signatures consistent with HPC degradation.'}
-          {status === 'healthy' && 'No action required. Engine operating within expected envelope. Next routine check in 60 cycles.'}
+        <div className="op-reco" style={{ borderColor: meta.border, background: meta.soft, color: meta.tone }}>
+          {RECOMMENDATION[result.status]}
         </div>
       </div>
 
       <div style={{ display: 'flex', gap: 8, padding: '4px 20px 20px' }}>
         <button className="btn" onClick={onReset}>↺ Reset</button>
-        <button className="btn primary" style={{ flex: 1 }}>Save Prediction</button>
       </div>
     </div>
   );
 }
 
-// === Main page ===
-function PredictPage() {
-  const [values, setValues] = React.useState({});
-  const [result, setResult] = React.useState(null);
-  const [busy, setBusy] = React.useState(false);
+export default function PredictPage() {
+  const health = useApi('/health');
+  const [mode, setMode] = useState('history');
+  const [text, setText] = useState('');
+  const [values, setValues] = useState({});
+  const [exampleUnit, setExampleUnit] = useState('31');
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
 
-  const onChange = (id, v) => setValues(prev => ({ ...prev, [id]: v }));
+  if (health.loading) return <Loading label="Connecting to the model…" />;
+  if (health.error) return <ApiError message={health.error} />;
 
-  const loadExample = () => {
-    setValues({ ...EXAMPLE_VALUES });
-    setResult(null);
+  const features = health.data.features;
+  const seqLen = health.data.sequence_length;
+  const parsed = mode === 'history' && text.trim() ? parseCycles(text, features) : null;
+  const filled = features.filter((f) => values[f] !== undefined && values[f] !== '' && Number.isFinite(Number(values[f]))).length;
+  const canSubmit = !busy && (mode === 'history' ? Boolean(parsed?.cycles) : filled === features.length);
+
+  const reset = () => { setResult(null); setError(null); };
+  const switchMode = (m) => { setMode(m); reset(); };
+
+  const loadExample = async () => {
+    reset();
+    try {
+      const engine = await getJson(`/engines/${Number(exampleUnit)}`);
+      const cycles = engineCycles(engine, features);
+      setText(toCsv(cycles, features));
+      setValues(Object.fromEntries(features.map((f) => [f, String(cycles[cycles.length - 1][f])])));
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
-  const clearAll = () => {
-    setValues({});
-    setResult(null);
+  const onFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    reset();
+    setText(await file.text());
   };
 
-  const allFields = [...SETTING_FIELDS, ...TEMP_PRESSURE_SENSORS, ...FLOW_BLEED_SENSORS];
-  const activeFields = allFields.filter(f => f.active);
-  const filledActive = activeFields.filter(f => values[f.id] && values[f.id].length > 0).length;
-  const totalActive = activeFields.length;
-  const canSubmit = filledActive === totalActive && !busy;
-  const progress = filledActive / totalActive;
-
-  const runPrediction = () => {
+  const run = async () => {
     if (!canSubmit) return;
     setBusy(true);
-    setResult(null);
-    // Simulated inference: pseudo-randomly map filled values to a RUL
-    setTimeout(() => {
-      // Deterministic-ish from values
-      const seed = Object.values(values).reduce((acc, v) => acc + (parseFloat(v) || 0), 0);
-      // If example loaded → warning case, else vary
-      const isExample = values.sensor_3 === EXAMPLE_VALUES.sensor_3;
-      let predRul;
-      if (isExample) predRul = 43;
-      else predRul = Math.max(5, Math.round(60 + Math.sin(seed) * 35 + (seed % 17) - 8));
-      const status = predRul < 30 ? 'critical' : predRul < 60 ? 'warning' : 'healthy';
-      const confidence = 0.78 + (Math.cos(seed) + 1) * 0.08;
-      const errorEst = -3 + Math.round(Math.sin(seed * 1.3) * 4);
-      setResult({
-        predRul,
-        status,
-        confidence,
-        errorEst,
-        sensorContrib: [
-          { id: 'sensor_11', weight: -0.42 },
-          { id: 'sensor_4',  weight: -0.31 },
-          { id: 'sensor_15', weight: -0.24 },
-          { id: 'sensor_14', weight: +0.18 },
-          { id: 'sensor_9',  weight: -0.12 },
-        ],
-      });
+    reset();
+    const cycles = mode === 'history'
+      ? parsed.cycles
+      : [Object.fromEntries(features.map((f) => [f, Number(values[f])]))];
+    try {
+      setResult(await postJson('/predict', { cycles }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
       setBusy(false);
-    }, 950);
+    }
   };
 
   return (
-    <div data-screen-label="05 Predict">
+    <div data-screen-label="04 Predict">
       <div className="page-head">
         <div>
           <div className="eyebrow">Live Telemetry</div>
-          <h1 className="page-title">Single-Cycle Prediction</h1>
-          <div className="page-sub">Manually enter one cycle of raw sensor readings and receive an instant RUL estimate</div>
+          <h1 className="page-title">Predict Remaining Useful Life</h1>
+          <div className="page-sub">Send an engine's recent sensor readings to the model and get its RUL estimate</div>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button className="btn" onClick={clearAll}>Clear All</button>
-          <button className="btn" onClick={loadExample}>↺ Load Example Engine #042</button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <label className="mono" style={{ fontSize: 12, color: 'var(--text-dim)' }} htmlFor="example-unit">example: test engine #</label>
+          <input id="example-unit" className="select" style={{ width: 70 }} type="number" min="1" max="100"
+            value={exampleUnit} onChange={(e) => setExampleUnit(e.target.value)} />
+          <button className="btn" onClick={loadExample}>↺ Load example</button>
         </div>
       </div>
 
       <div className="predict-grid">
-        {/* LEFT — Form */}
         <div className="card terminal-card">
           <div className="terminal-head">
             <div className="terminal-dots">
@@ -289,97 +214,83 @@ function PredictPage() {
               <span style={{ background: '#F59E0B' }} />
               <span style={{ background: '#10B981' }} />
             </div>
-            <span className="mono terminal-title">aircraft_telemetry_template.cmapss</span>
-            <span className="mono terminal-meta">v1.0</span>
-          </div>
-          <div className="terminal-banner mono">
-            <div><span style={{ color: '#6EE7B7' }}>{'//'}</span> AIRCRAFT_TELEMETRY_TEMPLATE v1.0</div>
-            <div><span style={{ color: '#6EE7B7' }}>{'//'}</span> Fill all 21 sensor channels + operational settings</div>
-            <div><span style={{ color: '#6EE7B7' }}>{'//'}</span> Greyed channels are inactive (flatlined — not used by AI)</div>
+            <div className="seg" style={{ marginLeft: 8 }}>
+              <button className={mode === 'history' ? 'active' : ''} onClick={() => switchMode('history')}>Cycle history (CSV)</button>
+              <button className={mode === 'single' ? 'active' : ''} onClick={() => switchMode('single')}>Single cycle</button>
+            </div>
           </div>
 
-          <div className="terminal-body">
-            <Section
-              title="SECTION_A · OPERATIONAL_SETTINGS"
-              hint="// flight envelope parameters · 2/3 active"
-              fields={SETTING_FIELDS}
-              values={values}
-              onChange={onChange}
-            />
-            <Section
-              title="SECTION_B · TEMP_PRESSURE · sensors[1..11]"
-              hint="// thermodynamic state across stages · 7/11 active"
-              fields={TEMP_PRESSURE_SENSORS}
-              values={values}
-              onChange={onChange}
-            />
-            <Section
-              title="SECTION_C · FLOW_SPEED_BLEED · sensors[12..21]"
-              hint="// rotational & bleed channels · 7/10 active"
-              fields={FLOW_BLEED_SENSORS}
-              values={values}
-              onChange={onChange}
-            />
-          </div>
-
-          {/* footer with progress + submit */}
-          <div className="terminal-foot">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-              <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
-                INPUT_PROGRESS · {filledActive}/{totalActive} active channels
-              </span>
-              <span className="mono" style={{ fontSize: 11.5, color: progress === 1 ? '#6EE7B7' : '#FCD34D' }}>
-                {(progress * 100).toFixed(0)}% complete
-              </span>
-            </div>
-            <div className="progress-track">
-              <div className="progress-fill" style={{
-                width: `${progress * 100}%`,
-                background: progress === 1 ? '#10B981' : '#3B82F6',
-              }} />
-            </div>
-            <button
-              className={`btn primary submit-btn ${canSubmit ? '' : 'disabled'}`}
-              disabled={!canSubmit}
-              onClick={runPrediction}
-            >
-              {busy ? (
-                <><span className="spinner" /> Running inference…</>
-              ) : (
-                <>⚡ Run AI Prediction</>
+          {mode === 'history' ? (
+            <div className="terminal-body">
+              <div className="terminal-banner mono">
+                <div><span style={{ color: '#6EE7B7' }}>{'//'}</span> One row per cycle, oldest first, header row with the {features.length} channel names</div>
+                <div><span style={{ color: '#6EE7B7' }}>{'//'}</span> The model reads the last {seqLen} cycles; shorter histories are padded (less accurate)</div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, margin: '12px 0', flexWrap: 'wrap' }}>
+                <label className="btn">
+                  ⤒ Upload CSV
+                  <input type="file" accept=".csv,.txt,text/csv" onChange={onFile} style={{ display: 'none' }} />
+                </label>
+                <button className="btn" onClick={() => downloadText('telemetry_template.csv', `${features.join(',')}\n`)}>⤓ Download template</button>
+                {text && <button className="btn" onClick={() => { setText(''); reset(); }}>Clear</button>}
+              </div>
+              <textarea
+                className="csv-input mono"
+                aria-label="Cycle history CSV"
+                spellCheck={false}
+                placeholder={`${features.join(',')}\n…`}
+                value={text}
+                onChange={(e) => { setText(e.target.value); reset(); }}
+              />
+              {parsed?.error && <div className="note warn" style={{ marginTop: 8 }}>{parsed.error}</div>}
+              {parsed?.cycles && (
+                <div className="mono" style={{ marginTop: 8, fontSize: 11.5, color: parsed.cycles.length >= seqLen ? '#6EE7B7' : '#FCD34D' }}>
+                  {parsed.cycles.length} cycle{parsed.cycles.length === 1 ? '' : 's'} parsed
+                  {parsed.cycles.length < seqLen ? ` · fewer than ${seqLen}: the prediction will be less accurate` : ''}
+                </div>
               )}
+            </div>
+          ) : (
+            <div className="terminal-body">
+              <div className="note warn" style={{ marginBottom: 12 }}>
+                One cycle gives the model no trend to read: on the test set this roughly doubles the error and skews
+                predictions late (overestimating remaining life). Use the cycle history for real decisions.
+              </div>
+              <Section title="OPERATIONAL SETTINGS" fields={SETTING_FIELDS} features={features} values={values} onChange={(id, v) => { setValues((p) => ({ ...p, [id]: v })); reset(); }} />
+              <Section title="TEMPERATURE & PRESSURE · sensors 1–11" fields={TEMP_PRESSURE_SENSORS} features={features} values={values} onChange={(id, v) => { setValues((p) => ({ ...p, [id]: v })); reset(); }} />
+              <Section title="FLOW, SPEED & BLEED · sensors 12–21" fields={FLOW_BLEED_SENSORS} features={features} values={values} onChange={(id, v) => { setValues((p) => ({ ...p, [id]: v })); reset(); }} />
+            </div>
+          )}
+
+          <div className="terminal-foot">
+            {mode === 'single' && (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
+                  <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>{filled}/{features.length} channels filled</span>
+                </div>
+                <div className="progress-track">
+                  <div className="progress-fill" style={{ width: `${(filled / features.length) * 100}%`, background: filled === features.length ? '#10B981' : '#3B82F6' }} />
+                </div>
+              </>
+            )}
+            <button className={`btn primary submit-btn ${canSubmit ? '' : 'disabled'}`} disabled={!canSubmit} onClick={run}>
+              {busy ? <><span className="spinner" /> Predicting…</> : <>⚡ Predict RUL</>}
             </button>
           </div>
         </div>
 
-        {/* RIGHT — Output */}
         <div className="card output-card gridded">
           <div className="card-head">
             <div>
-              <h3 className="card-title">Live Prediction Output</h3>
-              <div className="card-sub">CNN-BiLSTM · single-cycle inference</div>
+              <h3 className="card-title">Prediction</h3>
+              <div className="card-sub">{health.data.model.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'} · last {seqLen} cycles</div>
             </div>
-            {result && <span className={`badge ${result.status}`}>{result.status}</span>}
           </div>
-          {busy && (
-            <div className="output-busy">
-              <div className="output-busy-orbit"><span /></div>
-              <div className="mono" style={{ marginTop: 18, color: '#93C5FD', fontSize: 12.5 }}>
-                STREAMING_INFERENCE
-              </div>
-              <div className="mono" style={{ marginTop: 6, color: 'var(--text-mute)', fontSize: 11 }}>
-                normalize → conv1d → bilstm → dense → RUL
-              </div>
-            </div>
-          )}
-          {!busy && result && <PredictionOutput result={result} onReset={() => setResult(null)} />}
-          {!busy && !result && <PlaceholderOutput />}
+          {error && <div style={{ padding: 20 }}><ApiError message={error} /></div>}
+          {!error && result && <PredictionOutput result={result} onReset={reset} />}
+          {!error && !result && <PlaceholderOutput nFeatures={features.length} seqLen={seqLen} />}
         </div>
       </div>
     </div>
   );
 }
-
-window.PredictPage = PredictPage;
-
-export default PredictPage;

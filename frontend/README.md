@@ -1,16 +1,32 @@
-# React + Vite
+# AeroSense dashboard (React + Vite)
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Web UI for the RUL model. Every number comes from the Flask API (`app/api.py`); nothing is generated in the browser.
 
-Currently, two official plugins are available:
+| Page | Data |
+|---|---|
+| Dashboard | `/api/fleet`, `/api/metrics`: status of every holdout test engine, accuracy summary, CSV export |
+| Engine Detail (`#/engine/<id>`) | `/api/engines/<id>`: prediction vs truth over the engine's history, sensor trends |
+| Predict | `POST /api/predict`: paste/upload a CSV of recent cycles (or one cycle, with an accuracy warning) |
+| Reports | `/api/metrics`, `/api/health`: test metrics, benchmark over seeds, error plots, architecture |
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Run
 
-## React Compiler
+```bash
+# terminal 1, from the project root
+python app/api.py            # http://127.0.0.1:5000
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+# terminal 2
+cd frontend
+npm ci
+npm run dev                  # http://localhost:5173 (proxies /api to the Flask server)
+```
 
-## Expanding the ESLint configuration
+To call an API hosted elsewhere, build with `VITE_API_URL=https://host/api npm run build`.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Checks
+
+```bash
+npm run lint
+npm test                     # Vitest + Testing Library, API mocked with fixtures
+npm run build
+```

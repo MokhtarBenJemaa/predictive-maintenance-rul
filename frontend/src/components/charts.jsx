@@ -1,42 +1,88 @@
-/* Reusable SVG chart primitives — dark theme */
+/* Reusable SVG chart primitives (dark theme): thin marks, recessive grid, hover tooltips. */
+import { useId, useState } from 'react';
+import { SERIES_COLORS, PREDICTED_COLOR, TRUE_COLOR } from '../fields.js';
 
-const CHART_BG = 'transparent';
 const GRID_COLOR = 'rgba(148,163,184,0.08)';
-const AXIS_COLOR = 'rgba(148,163,184,0.5)';
-const TICK_COLOR = 'rgba(139,150,173,0.7)';
+const AXIS_COLOR = 'rgba(148,163,184,0.35)';
+const TICK_COLOR = 'rgba(139,150,173,0.85)';
+const LABEL_COLOR = '#C9D3E3';
+const SURFACE = '#131A2A';
+const MONO = 'JetBrains Mono, monospace';
+const STATUS = { critical: '#EF4444', warning: '#F59E0B', healthy: '#10B981' };
 
-function ChartFrame({ width, height, padding, children, title, yTicks = [], xTicks = [], xLabel, yLabel }) {
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+const niceMax = (v, step) => Math.max(step, Math.ceil(v / step) * step);
+
+/** Round-number axis: step of 1, 2 or 5 × 10^k giving about `target` intervals above 0. */
+function niceAxis(max, target = 4, integer = false) {
+  const raw = Math.max(max, integer ? 1 : 1e-9) / target;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const n = raw / mag;
+  let step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * mag;
+  if (integer) step = Math.max(1, Math.round(step));
+  const top = Math.ceil(max / step) * step || step;
+  const ticks = Array.from({ length: Math.round(top / step) + 1 }, (_, i) => i * step);
+  return { top, ticks: ticks.map((v) => ({ pos: v / top, label: Number(v.toFixed(6)) })) };
+}
+
+/** Floating tooltip: value first (strong), series label second, keyed by a short line. */
+export function ChartTooltip({ tip }) {
+  if (!tip) return null;
+  return (
+    <div className="tooltip" style={{ left: tip.x, top: tip.y }} role="status">
+      {tip.title && <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>{tip.title}</div>}
+      {tip.rows.map((r) => (
+        <div key={r.label} className="tooltip-row">
+          <span className="tooltip-key">
+            {r.color && <span style={{ display: 'inline-block', width: 12, height: 2, background: r.color, verticalAlign: 'middle', marginRight: 6 }} />}
+            {r.label}
+          </span>
+          <span className="tooltip-val">{r.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Legend that mirrors the mark: a line for line series, a box for bars/areas. */
+export function Legend({ items }) {
+  return (
+    <div className="legend">
+      {items.map((it) => (
+        <div key={it.label} className="legend-item">
+          <span className="legend-swatch" style={it.kind === 'line'
+            ? { background: it.color, height: 2, width: 14, borderRadius: 1 }
+            : { background: it.color }} />
+          {it.label}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ChartFrame({ width, height, padding, children, yTicks = [], xTicks = [], xLabel, yLabel, svgProps = {}, ariaLabel }) {
   const innerW = width - padding.l - padding.r;
   const innerH = height - padding.t - padding.b;
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} width="100%" style={{ display: 'block' }}>
-      <defs>
-        <linearGradient id="fade-blue" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#3B82F6" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#3B82F6" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      {/* horizontal grid */}
-      {yTicks.map((t, i) => {
+    <svg viewBox={`0 0 ${width} ${height}`} width="100%" style={{ display: 'block', outline: 'none' }} role="img" aria-label={ariaLabel} {...svgProps}>
+      {yTicks.map((t) => {
         const y = padding.t + (1 - t.pos) * innerH;
         return (
-          <g key={i}>
+          <g key={`y${t.pos}`}>
             <line x1={padding.l} x2={padding.l + innerW} y1={y} y2={y} stroke={GRID_COLOR} strokeWidth="1" />
-            <text x={padding.l - 8} y={y + 3} fill={TICK_COLOR} fontSize="10" textAnchor="end" fontFamily="JetBrains Mono, monospace">{t.label}</text>
+            <text x={padding.l - 8} y={y + 3} fill={TICK_COLOR} fontSize="10" textAnchor="end" fontFamily={MONO}>{t.label}</text>
           </g>
         );
       })}
-      {/* x ticks */}
-      {xTicks.map((t, i) => {
+      {xTicks.map((t) => {
         const x = padding.l + t.pos * innerW;
         return (
-          <g key={i}>
+          <g key={`x${t.pos}`}>
             <line x1={x} x2={x} y1={padding.t + innerH} y2={padding.t + innerH + 4} stroke={AXIS_COLOR} strokeWidth="1" />
-            <text x={x} y={padding.t + innerH + 16} fill={TICK_COLOR} fontSize="10" textAnchor="middle" fontFamily="JetBrains Mono, monospace">{t.label}</text>
+            <text x={x} y={padding.t + innerH + 16} fill={TICK_COLOR} fontSize="10" textAnchor="middle" fontFamily={MONO}>{t.label}</text>
           </g>
         );
       })}
-      {/* axis baseline */}
       <line x1={padding.l} x2={padding.l + innerW} y1={padding.t + innerH} y2={padding.t + innerH} stroke={AXIS_COLOR} strokeWidth="1" />
       <g transform={`translate(${padding.l}, ${padding.t})`}>{children(innerW, innerH)}</g>
       {xLabel && <text x={padding.l + innerW / 2} y={height - 4} fill={TICK_COLOR} fontSize="10.5" textAnchor="middle">{xLabel}</text>}
@@ -46,264 +92,318 @@ function ChartFrame({ width, height, padding, children, title, yTicks = [], xTic
 }
 
 // =========================
-//  BAR CHART
+//  LINE CHART (one y-axis, one or more series, crosshair tooltip)
 // =========================
-function BarChart({ data, width = 520, height = 240, color = '#3B82F6', colorFn }) {
-  const padding = { t: 16, r: 16, b: 36, l: 40 };
-  const max = Math.max(...data.map(d => d.count), 1);
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map(p => ({ pos: p, label: Math.round(max * p) }));
+/**
+ * series: [{ label, color, data: number[], raw?: number[], unit? }]
+ * x: x values (same length as data). shade: { from, to, label } (indices). refLines: [{ y, label, color }]
+ */
+export function LineChart({
+  series, x, width = 520, height = 240, xLabel, yLabel, yMax, yMin = 0, shade, refLines = [],
+  fill = false, directLabels = false, formatY = (v) => v.toFixed(1), ariaLabel,
+}) {
+  const [hover, setHover] = useState(null);
+  const gradId = useId().replace(/:/g, '');
+  const len = series[0]?.data.length ?? 0;
+  const xs = x ?? Array.from({ length: len }, (_, i) => i + 1);
+  const padding = { t: 16, r: directLabels ? 96 : 20, b: 36, l: 48 };
+  const allY = series.flatMap((s) => s.data).filter(Number.isFinite);
+  const auto = niceAxis(Math.max(...allY, yMin + 1) - yMin, 5);
+  const top = yMax ?? yMin + auto.top;
+  const range = top - yMin || 1;
+  const innerW = width - padding.l - padding.r;
+  const innerH = height - padding.t - padding.b;
+  const xAt = (i) => (len > 1 ? (i / (len - 1)) * innerW : innerW / 2);
+  const yAt = (v) => innerH - ((clamp(v, yMin, top) - yMin) / range) * innerH;
+
+  const yTicks = yMax === undefined
+    ? auto.ticks.map((t) => ({ pos: t.pos, label: yMin + t.label }))
+    : [0, 0.25, 0.5, 0.75, 1].map((p) => ({ pos: p, label: (yMin + range * p).toFixed(range < 5 ? 2 : 0) }));
+  const tickCount = Math.min(8, len);
+  const xTicks = tickCount < 2 ? [] : [...new Set(Array.from({ length: tickCount }, (_, i) => Math.round((i / (tickCount - 1)) * (len - 1))))]
+    .map((idx) => ({ pos: idx / (len - 1), label: String(xs[idx]) }));
+
+  const tipFor = (idx, clientX, clientY) => ({
+    idx,
+    x: clientX,
+    y: clientY,
+    title: `${xLabel || 'x'} ${xs[idx]}`,
+    rows: series.map((s) => ({
+      label: s.label,
+      color: s.color,
+      value: s.raw ? `${s.raw[idx]}${s.unit ? ` ${s.unit}` : ''}` : formatY(s.data[idx]),
+    })),
+  });
+  const positionOf = (idx, rect) => ({
+    clientX: rect.left + ((padding.l + xAt(idx)) / width) * rect.width,
+    clientY: rect.top + (padding.t / height) * rect.height + 20,
+  });
+
+  const svgProps = len === 0 ? {} : {
+    tabIndex: 0,
+    onPointerMove: (e) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (!rect.width) return;
+      const sx = ((e.clientX - rect.left) / rect.width) * width - padding.l;
+      const idx = clamp(Math.round((sx / innerW) * (len - 1)), 0, len - 1);
+      setHover(tipFor(idx, e.clientX, e.clientY));
+    },
+    onPointerLeave: () => setHover(null),
+    onBlur: () => setHover(null),
+    onKeyDown: (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const idx = clamp((hover?.idx ?? len - 1) + (e.key === 'ArrowLeft' ? -1 : 1), 0, len - 1);
+      const p = positionOf(idx, e.currentTarget.getBoundingClientRect());
+      setHover(tipFor(idx, p.clientX, p.clientY));
+    },
+  };
+
+  // End-of-line labels, nudged apart so they never overlap
+  const endLabels = directLabels
+    ? series.map((s) => ({ label: s.label, color: s.color, y: yAt(s.data[len - 1]) })).sort((a, b) => a.y - b.y)
+    : [];
+  for (let i = 1; i < endLabels.length; i += 1) endLabels[i].y = Math.max(endLabels[i].y, endLabels[i - 1].y + 13);
+
+  return (
+    <>
+      <ChartFrame width={width} height={height} padding={padding} yTicks={yTicks} xTicks={xTicks} xLabel={xLabel} yLabel={yLabel}
+        svgProps={svgProps} ariaLabel={ariaLabel}>
+        {() => (
+          <g>
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={series[0]?.color} stopOpacity="0.25" />
+                <stop offset="100%" stopColor={series[0]?.color} stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            {shade && (
+              <g>
+                <rect x={xAt(shade.from)} y={0} width={Math.max(1, xAt(shade.to) - xAt(shade.from))} height={innerH} fill="rgba(148,163,184,0.07)" />
+                <text x={xAt(shade.from) + 6} y={12} fill={TICK_COLOR} fontSize="10">{shade.label}</text>
+              </g>
+            )}
+            {refLines.map((r) => (
+              <g key={r.label}>
+                <line x1={0} x2={innerW} y1={yAt(r.y)} y2={yAt(r.y)} stroke={r.color} strokeOpacity="0.55" strokeDasharray="4 4" />
+                <text x={4} y={yAt(r.y) - 4} fill={TICK_COLOR} fontSize="9.5">{r.label}</text>
+              </g>
+            ))}
+            {series.map((s) => {
+              const path = s.data.map((v, i) => `${i === 0 ? 'M' : 'L'} ${xAt(i).toFixed(2)} ${yAt(v).toFixed(2)}`).join(' ');
+              return (
+                <g key={s.label}>
+                  {fill && series.length === 1 && <path d={`${path} L ${xAt(len - 1)} ${innerH} L ${xAt(0)} ${innerH} Z`} fill={`url(#${gradId})`} />}
+                  <path d={path} fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+                </g>
+              );
+            })}
+            {endLabels.map((l) => (
+              <g key={l.label}>
+                <line x1={innerW + 6} x2={innerW + 14} y1={l.y} y2={l.y} stroke={l.color} strokeWidth="2" />
+                <text x={innerW + 18} y={l.y + 3.5} fill={LABEL_COLOR} fontSize="10.5">{l.label}</text>
+              </g>
+            ))}
+            {hover && (
+              <g pointerEvents="none">
+                <line x1={xAt(hover.idx)} x2={xAt(hover.idx)} y1={0} y2={innerH} stroke="rgba(229,236,246,0.35)" strokeWidth="1" />
+                {series.map((s) => (
+                  <circle key={s.label} cx={xAt(hover.idx)} cy={yAt(s.data[hover.idx])} r="4" fill={s.color} stroke={SURFACE} strokeWidth="2" />
+                ))}
+              </g>
+            )}
+          </g>
+        )}
+      </ChartFrame>
+      <ChartTooltip tip={hover} />
+    </>
+  );
+}
+
+// =========================
+//  BAR CHART (single series; optional per-bar status color)
+// =========================
+export function BarChart({ data, width = 520, height = 240, color = SERIES_COLORS[0], colorFn, xLabel, yLabel, unit = '', ariaLabel }) {
+  const [tip, setTip] = useState(null);
+  const padding = { t: 20, r: 16, b: 40, l: 40 };
+  const { top: max, ticks: yTicks } = niceAxis(Math.max(...data.map((d) => d.count), 1), 4, true);
   const xTicks = data.map((d, i) => ({ pos: (i + 0.5) / data.length, label: d.label }));
 
   return (
-    <ChartFrame width={width} height={height} padding={padding} yTicks={yTicks} xTicks={xTicks}>
-      {(innerW, innerH) => {
-        const barW = (innerW / data.length) * 0.62;
-        return data.map((d, i) => {
-          const h = (d.count / max) * innerH;
-          const x = (i + 0.5) * (innerW / data.length) - barW / 2;
-          const y = innerH - h;
-          const c = colorFn ? colorFn(d, i) : color;
+    <>
+      <ChartFrame width={width} height={height} padding={padding} yTicks={yTicks} xTicks={xTicks} xLabel={xLabel} yLabel={yLabel} ariaLabel={ariaLabel}>
+        {(innerW, innerH) => {
+          const slot = innerW / data.length;
+          const barW = slot * 0.62;
+          return data.map((d, i) => {
+            const h = (d.count / max) * innerH;
+            const x = i * slot + (slot - barW) / 2;
+            const y = innerH - h;
+            const r = Math.min(4, barW / 2, h);
+            const c = colorFn ? colorFn(d, i) : color;
+            const show = (e) => setTip({ x: e.clientX, y: e.clientY, title: d.label, rows: [{ label: unit || 'Count', value: d.count }] });
+            return (
+              <g key={d.label} onPointerMove={show} onPointerLeave={() => setTip(null)}>
+                <rect x={i * slot} y={0} width={slot} height={innerH} fill="transparent" />
+                {h > 0 && (
+                  <path d={`M ${x} ${innerH} V ${y + r} Q ${x} ${y} ${x + r} ${y} H ${x + barW - r} Q ${x + barW} ${y} ${x + barW} ${y + r} V ${innerH} Z`}
+                    fill={c} opacity={tip?.title === d.label ? 1 : 0.85} />
+                )}
+                <text x={x + barW / 2} y={y - 6} fill={LABEL_COLOR} fontSize="11" textAnchor="middle" fontFamily={MONO}>{d.count}</text>
+              </g>
+            );
+          });
+        }}
+      </ChartFrame>
+      <ChartTooltip tip={tip} />
+    </>
+  );
+}
+
+// =========================
+//  SCATTER PLOT (predicted vs true)
+// =========================
+/** points: [{ x: true RUL, y: predicted RUL, id }] */
+export function ScatterChart({ points, width = 520, height = 360, ariaLabel }) {
+  const [tip, setTip] = useState(null);
+  const padding = { t: 16, r: 16, b: 40, l: 48 };
+  const max = niceMax(Math.max(125, ...points.flatMap((p) => [p.x, p.y])), 25);
+  const ticks = Array.from({ length: max / 25 + 1 }, (_, i) => i * 25);
+  const axisTicks = ticks.map((v) => ({ pos: v / max, label: v }));
+
+  return (
+    <>
+      <ChartFrame width={width} height={height} padding={padding} yTicks={axisTicks} xTicks={axisTicks}
+        xLabel="True RUL (cycles)" yLabel="Predicted RUL (cycles)" ariaLabel={ariaLabel}>
+        {(innerW, innerH) => {
+          const xAt = (v) => (v / max) * innerW;
+          const yAt = (v) => innerH - (clamp(v, 0, max) / max) * innerH;
           return (
-            <g key={i}>
-              <rect x={x} y={y} width={barW} height={h} rx="3" fill={c} opacity="0.85">
-                <title>{`${d.label}: ${d.count}`}</title>
-              </rect>
-              <rect x={x} y={y} width={barW} height={2} rx="1" fill={c} />
-              <text x={x + barW / 2} y={y - 6} fill="#E5ECF6" fontSize="11" textAnchor="middle" fontFamily="JetBrains Mono, monospace">{d.count}</text>
+            <g>
+              <polygon points={`${xAt(0)},${yAt(0)} ${xAt(max)},${yAt(max)} ${xAt(0)},${yAt(max)}`} fill="rgba(239,68,68,0.04)" />
+              <polygon points={`${xAt(0)},${yAt(0)} ${xAt(max)},${yAt(max)} ${xAt(max)},${yAt(0)}`} fill="rgba(16,185,129,0.04)" />
+              <line x1={xAt(0)} y1={yAt(0)} x2={xAt(max)} y2={yAt(max)} stroke="rgba(229,236,246,0.4)" strokeWidth="1" strokeDasharray="4 4" />
+              <text x={xAt(max) - 6} y={yAt(max) + 14} fill={TICK_COLOR} fontSize="10" textAnchor="end" fontFamily={MONO}>perfect (y = x)</text>
+              <text x={8} y={16} fill={TICK_COLOR} fontSize="10">↑ above the line: predicted too late (risky)</text>
+              <text x={innerW - 8} y={innerH - 8} fill={TICK_COLOR} fontSize="10" textAnchor="end">↓ below: predicted early (safe side)</text>
+              {points.map((p) => {
+                const err = Math.abs(p.y - p.x);
+                const c = err < 8 ? STATUS.healthy : err < 16 ? STATUS.warning : STATUS.critical;
+                const show = (e) => setTip({ x: e.clientX, y: e.clientY, title: `Engine #${p.id}`, rows: [
+                  { label: 'Predicted', value: `${p.y} cycles` },
+                  { label: 'True', value: `${p.x} cycles` },
+                  { label: 'Error', value: `${p.y - p.x > 0 ? '+' : ''}${(p.y - p.x).toFixed(1)}` },
+                ] });
+                return (
+                  <g key={p.id} onPointerMove={show} onPointerLeave={() => setTip(null)}>
+                    <circle cx={xAt(p.x)} cy={yAt(p.y)} r="4" fill={c} stroke={SURFACE} strokeWidth="1.5" />
+                    <circle cx={xAt(p.x)} cy={yAt(p.y)} r="11" fill="transparent" />
+                  </g>
+                );
+              })}
             </g>
           );
-        });
-      }}
-    </ChartFrame>
+        }}
+      </ChartFrame>
+      <ChartTooltip tip={tip} />
+    </>
   );
 }
 
 // =========================
-//  LINE CHART (single or multi)
+//  ERROR HISTOGRAM (early = blue, late = red)
 // =========================
-function LineChart({ series, width = 520, height = 240, xLabel, yLabel, yMax, yMin = 0, shadeXRange, showFill = true }) {
-  const padding = { t: 16, r: 20, b: 36, l: 44 };
-  const allY = series.flatMap(s => s.data);
-  const computedMax = yMax !== undefined ? yMax : Math.max(...allY) * 1.1;
-  const computedMin = yMin;
-  const range = computedMax - computedMin;
-  const len = series[0].data.length;
-
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map(p => ({
-    pos: p,
-    label: (computedMin + range * p).toFixed(range < 5 ? 2 : 0),
-  }));
-  const xTickCount = Math.min(8, len);
-  const xTicks = Array.from({ length: xTickCount }, (_, i) => {
-    const idx = Math.round((i / (xTickCount - 1)) * (len - 1));
-    return { pos: idx / (len - 1), label: String(idx + 1) };
-  });
+/** data: [{ from, to, count }] in cycles, error = predicted − true */
+export function ErrorHistogram({ data, width = 520, height = 280, ariaLabel }) {
+  const [tip, setTip] = useState(null);
+  const padding = { t: 28, r: 16, b: 40, l: 40 };
+  const { top: max, ticks: yTicks } = niceAxis(Math.max(...data.map((d) => d.count), 1), 4, true);
+  const edges = [...data.map((d) => d.from), data[data.length - 1]?.to];
+  const xTicks = edges.map((v, i) => ({ pos: i / data.length, label: v })).filter((_, i) => i % 2 === 0);
 
   return (
-    <ChartFrame width={width} height={height} padding={padding} yTicks={yTicks} xTicks={xTicks} xLabel={xLabel} yLabel={yLabel}>
-      {(innerW, innerH) => {
-        const xAt = (i) => (i / (len - 1)) * innerW;
-        const yAt = (v) => innerH - ((v - computedMin) / range) * innerH;
-        return (
-          <g>
-            {/* shaded region */}
-            {shadeXRange && (
-              <rect
-                x={xAt(shadeXRange[0])}
-                y={0}
-                width={xAt(shadeXRange[1]) - xAt(shadeXRange[0])}
-                height={innerH}
-                fill="rgba(239, 68, 68, 0.08)"
-                stroke="rgba(239, 68, 68, 0.2)"
-                strokeWidth="1"
-                strokeDasharray="3 3"
-              />
-            )}
-            {series.map((s, sIdx) => {
-              const path = s.data.map((v, i) => `${i === 0 ? 'M' : 'L'} ${xAt(i)} ${yAt(v)}`).join(' ');
-              const areaPath = path + ` L ${xAt(len - 1)} ${innerH} L ${xAt(0)} ${innerH} Z`;
-              return (
-                <g key={sIdx}>
-                  {showFill && series.length === 1 && (
-                    <path d={areaPath} fill="url(#fade-blue)" />
-                  )}
-                  <path
-                    d={path}
-                    fill="none"
-                    stroke={s.color}
-                    strokeWidth="2"
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                    style={{ filter: `drop-shadow(0 0 6px ${s.color}66)` }}
-                  />
-                  {s.dots && s.data.map((v, i) => (
-                    <circle key={i} cx={xAt(i)} cy={yAt(v)} r="2.5" fill={s.color} />
-                  ))}
-                </g>
-              );
-            })}
-          </g>
-        );
-      }}
-    </ChartFrame>
+    <>
+      <ChartFrame width={width} height={height} padding={padding} yTicks={yTicks} xTicks={xTicks}
+        xLabel="Prediction error = predicted − true (cycles)" yLabel="Engines" ariaLabel={ariaLabel}>
+        {(innerW, innerH) => {
+          const slot = innerW / data.length;
+          const barW = slot - 2;
+          const zeroIdx = data.findIndex((d) => d.from >= 0);
+          const zeroX = (zeroIdx < 0 ? data.length : zeroIdx) * slot;
+          return (
+            <g>
+              <line x1={zeroX} x2={zeroX} y1={-6} y2={innerH} stroke="rgba(229,236,246,0.4)" strokeDasharray="3 3" />
+              <text x={zeroX - 6} y={-12} fill={TICK_COLOR} fontSize="10" textAnchor="end">← early (safe side)</text>
+              <text x={zeroX + 6} y={-12} fill={TICK_COLOR} fontSize="10" textAnchor="start">late (risky) →</text>
+              {data.map((d, i) => {
+                const h = (d.count / max) * innerH;
+                const x = i * slot + 1;
+                const fillC = d.from >= 0 ? STATUS.critical : SERIES_COLORS[0];
+                const show = (e) => setTip({ x: e.clientX, y: e.clientY, title: `${d.from} to ${d.to} cycles`, rows: [{ label: 'Engines', value: d.count }] });
+                return (
+                  <g key={d.from} onPointerMove={show} onPointerLeave={() => setTip(null)}>
+                    <rect x={i * slot} y={0} width={slot} height={innerH} fill="transparent" />
+                    {h > 0 && <rect x={x} y={innerH - h} width={barW} height={h} rx="2" fill={fillC} fillOpacity="0.7" />}
+                  </g>
+                );
+              })}
+            </g>
+          );
+        }}
+      </ChartFrame>
+      <ChartTooltip tip={tip} />
+    </>
   );
 }
 
 // =========================
-//  SCATTER PLOT
+//  RUL GAUGE (status bands, predicted marker, optional true marker and typical-error band)
 // =========================
-function ScatterChart({ points, width = 520, height = 360, max = 130 }) {
-  const padding = { t: 16, r: 16, b: 40, l: 48 };
-  const yTicks = [0, 25, 50, 75, 100, 125].map(v => ({ pos: v / max, label: v }));
-  const xTicks = [0, 25, 50, 75, 100, 125].map(v => ({ pos: v / max, label: v }));
-
-  return (
-    <ChartFrame width={width} height={height} padding={padding} yTicks={yTicks} xTicks={xTicks}
-      xLabel="True RUL (flights)" yLabel="Predicted RUL (flights)">
-      {(innerW, innerH) => {
-        const xAt = (v) => (v / max) * innerW;
-        const yAt = (v) => innerH - (v / max) * innerH;
-        return (
-          <g>
-            {/* y=x ideal line */}
-            <line x1={xAt(0)} y1={yAt(0)} x2={xAt(max)} y2={yAt(max)}
-              stroke="rgba(255,255,255,0.4)" strokeWidth="1" strokeDasharray="4 4" />
-            <text x={xAt(max) - 6} y={yAt(max) + 14} fill="rgba(255,255,255,0.5)" fontSize="10" textAnchor="end" fontFamily="JetBrains Mono, monospace">y = x (ideal)</text>
-            {/* safe zone */}
-            <polygon points={`${xAt(0)},${yAt(0)} ${xAt(max)},${yAt(max)} ${xAt(0)},${yAt(max)}`}
-              fill="rgba(16,185,129,0.04)" />
-            <polygon points={`${xAt(0)},${yAt(0)} ${xAt(max)},${yAt(max)} ${xAt(max)},${yAt(0)}`}
-              fill="rgba(239,68,68,0.04)" />
-            <text x={innerW - 8} y={16} fill="rgba(252,165,165,0.7)" fontSize="10" textAnchor="end">↑ LATE predictions (dangerous)</text>
-            <text x={8} y={innerH - 8} fill="rgba(110,231,183,0.7)" fontSize="10" textAnchor="start">↓ EARLY predictions (safe)</text>
-
-            {points.map((p, i) => {
-              const color = p.err < 8 ? '#10B981' : p.err < 16 ? '#F59E0B' : '#EF4444';
-              return (
-                <circle key={i} cx={xAt(p.x)} cy={yAt(p.y)} r="3.5" fill={color} fillOpacity="0.7"
-                  stroke={color} strokeWidth="0.5">
-                  <title>{`Engine #${p.id} — true ${p.x}, pred ${p.y}, err ${p.err}`}</title>
-                </circle>
-              );
-            })}
-          </g>
-        );
-      }}
-    </ChartFrame>
-  );
-}
-
-// =========================
-//  ERROR HISTOGRAM
-// =========================
-function ErrorHistogram({ data, width = 520, height = 280 }) {
-  const padding = { t: 24, r: 16, b: 40, l: 40 };
-  const max = Math.max(...data.map(d => d.count), 1);
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map(p => ({ pos: p, label: Math.round(max * p) }));
-  const xTicks = data.filter((_, i) => i % 2 === 0).map((d) => ({
-    pos: (data.indexOf(d) + 0.5) / data.length,
-    label: d.bin,
-  }));
-
-  return (
-    <ChartFrame width={width} height={height} padding={padding} yTicks={yTicks} xTicks={xTicks}
-      xLabel="Prediction Error (flights)" yLabel="Count">
-      {(innerW, innerH) => {
-        const barW = (innerW / data.length) * 0.88;
-        const zeroIdx = data.findIndex(d => d.bin >= 0);
-        const zeroX = (zeroIdx / data.length) * innerW;
-        return (
-          <g>
-            {/* zero line */}
-            <line x1={zeroX} x2={zeroX} y1={0} y2={innerH} stroke="rgba(255,255,255,0.4)" strokeDasharray="3 3" />
-            <text x={zeroX} y={-8} fill="rgba(255,255,255,0.5)" fontSize="10" textAnchor="middle" fontFamily="JetBrains Mono, monospace">0 (perfect)</text>
-            {/* labels for safe/danger zones */}
-            <text x={zeroX - 6} y={14} fill="rgba(110,231,183,0.8)" fontSize="10" textAnchor="end" fontWeight="500">← SAFE (early)</text>
-            <text x={zeroX + 6} y={14} fill="rgba(252,165,165,0.8)" fontSize="10" textAnchor="start" fontWeight="500">LATE (dangerous) →</text>
-
-            {data.map((d, i) => {
-              const h = (d.count / max) * innerH;
-              const x = (i + 0.5) * (innerW / data.length) - barW / 2;
-              const y = innerH - h;
-              const isLate = d.bin >= 0;
-              const fill = isLate ? '#EF4444' : '#3B82F6';
-              return (
-                <g key={i}>
-                  <rect x={x} y={y} width={barW} height={h} rx="2"
-                    fill={fill} fillOpacity="0.55" stroke={fill} strokeWidth="1" />
-                </g>
-              );
-            })}
-          </g>
-        );
-      }}
-    </ChartFrame>
-  );
-}
-
-// =========================
-//  SPARKLINE
-// =========================
-function Sparkline({ data, color = '#3B82F6', width = 60, height = 22 }) {
-  const min = Math.min(...data);
-  const max = Math.max(...data);
-  const range = max - min || 1;
-  const path = data.map((v, i) => {
-    const x = (i / (data.length - 1)) * width;
-    const y = height - ((v - min) / range) * (height - 4) - 2;
-    return `${i === 0 ? 'M' : 'L'} ${x.toFixed(2)} ${y.toFixed(2)}`;
-  }).join(' ');
-  return (
-    <svg width={width} height={height} style={{ display: 'block' }}>
-      <path d={path} fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-// =========================
-//  CONFIDENCE GAUGE (horizontal)
-// =========================
-function ConfidenceGauge({ predicted, trueVal, max = 125 }) {
-  const W = 600, H = 110, padX = 28;
+export function RulGauge({ predicted, trueVal, band, max = 150 }) {
+  const gradId = useId().replace(/:/g, '');
+  const W = 600, H = 116, padX = 28;
   const innerW = W - padX * 2;
-  const xAt = (v) => padX + (v / max) * innerW;
-  const trackY = 60;
-  // Zone thresholds: 0-30 crit, 30-60 warn, 60-max healthy
+  const xAt = (v) => padX + (clamp(v, 0, max) / max) * innerW;
+  const trackY = 62;
+  const crit = (30 / max) * 100, warn = (60 / max) * 100;
+  const ticks = [0, 30, 60, 90, 120, 150].filter((t) => t <= max);
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block' }}>
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block' }} role="img"
+      aria-label={`Predicted ${predicted} cycles${trueVal != null ? `, true ${trueVal} cycles` : ''}`}>
       <defs>
-        <linearGradient id="gauge-grad" x1="0" x2="1">
-          <stop offset="0%" stopColor="#EF4444" />
-          <stop offset="24%" stopColor="#EF4444" />
-          <stop offset="32%" stopColor="#F59E0B" />
-          <stop offset="48%" stopColor="#F59E0B" />
-          <stop offset="56%" stopColor="#10B981" />
-          <stop offset="100%" stopColor="#10B981" />
+        <linearGradient id={gradId} x1="0" x2="1">
+          <stop offset="0%" stopColor={STATUS.critical} />
+          <stop offset={`${crit}%`} stopColor={STATUS.critical} />
+          <stop offset={`${crit}%`} stopColor={STATUS.warning} />
+          <stop offset={`${warn}%`} stopColor={STATUS.warning} />
+          <stop offset={`${warn}%`} stopColor={STATUS.healthy} />
+          <stop offset="100%" stopColor={STATUS.healthy} />
         </linearGradient>
       </defs>
-      {/* track */}
-      <rect x={padX} y={trackY - 8} width={innerW} height={16} rx="8" fill="url(#gauge-grad)" opacity="0.85" />
-      {/* zone tick labels */}
-      {[0, 30, 60, 90, 125].map((t, i) => (
-        <g key={i}>
-          <line x1={xAt(t)} x2={xAt(t)} y1={trackY + 10} y2={trackY + 14} stroke="rgba(148,163,184,0.5)" />
-          <text x={xAt(t)} y={trackY + 26} fill="#8B96AD" fontSize="10" textAnchor="middle" fontFamily="JetBrains Mono, monospace">{t}</text>
+      <rect x={padX} y={trackY - 6} width={innerW} height={12} rx="6" fill={`url(#${gradId})`} opacity="0.8" />
+      {band > 0 && (
+        <rect x={xAt(predicted - band)} y={trackY - 11} width={xAt(predicted + band) - xAt(predicted - band)} height={22} rx="4"
+          fill="rgba(59,130,246,0.18)" stroke={PREDICTED_COLOR} strokeOpacity="0.6" strokeDasharray="3 3" />
+      )}
+      {ticks.map((t) => (
+        <g key={t}>
+          <line x1={xAt(t)} x2={xAt(t)} y1={trackY + 7} y2={trackY + 10} stroke="rgba(148,163,184,0.5)" />
+          <text x={xAt(t)} y={trackY + 48} fill="#8B96AD" fontSize="10" textAnchor="middle" fontFamily={MONO}>{t}</text>
         </g>
       ))}
-      {/* True marker (green) */}
-      <g transform={`translate(${xAt(trueVal)}, ${trackY})`}>
-        <line x1="0" x2="0" y1="-22" y2="-10" stroke="#10B981" strokeWidth="2" />
-        <circle cx="0" cy="-26" r="6" fill="#10B981" stroke="#0A0E1A" strokeWidth="2" />
-        <text x="0" y="-36" fill="#6EE7B7" fontSize="10.5" textAnchor="middle" fontFamily="JetBrains Mono, monospace" fontWeight="500">TRUE {trueVal}</text>
-      </g>
-      {/* Predicted marker (blue triangle) */}
+      {trueVal != null && (
+        <g transform={`translate(${xAt(trueVal)}, ${trackY})`}>
+          <line x1="0" x2="0" y1="-24" y2="-8" stroke={TRUE_COLOR} strokeWidth="2" />
+          <circle cx="0" cy="-28" r="5" fill={TRUE_COLOR} stroke={SURFACE} strokeWidth="2" />
+          <text x="0" y="-38" fill={LABEL_COLOR} fontSize="10.5" textAnchor="middle" fontFamily={MONO}>TRUE {trueVal}</text>
+        </g>
+      )}
       <g transform={`translate(${xAt(predicted)}, ${trackY})`}>
-        <line x1="0" x2="0" y1="22" y2="10" stroke="#3B82F6" strokeWidth="2" />
-        <polygon points="0,32 -7,44 7,44" fill="#3B82F6" stroke="#0A0E1A" strokeWidth="1.5" />
-        <text x="0" y="58" fill="#93C5FD" fontSize="10.5" textAnchor="middle" fontFamily="JetBrains Mono, monospace" fontWeight="500">PRED {predicted}</text>
+        <polygon points="0,8 -7,20 7,20" fill={PREDICTED_COLOR} stroke={SURFACE} strokeWidth="1.5" />
+        <text x="0" y="33" fill={LABEL_COLOR} fontSize="10.5" textAnchor="middle" fontFamily={MONO}>
+          PRED {predicted}{band > 0 ? ` ± ${band}` : ''}
+        </text>
       </g>
     </svg>
   );
 }
-
-Object.assign(window, { BarChart, LineChart, ScatterChart, ErrorHistogram, Sparkline, ConfidenceGauge });

@@ -10,6 +10,7 @@ Endpoints (all JSON):
     GET  /api/engines/<unit>         one test engine: sensor history + prediction over time
     GET  /api/metrics                test-set accuracy, error distribution, benchmark table
 """
+import json
 import os
 import sys
 
@@ -34,17 +35,26 @@ def _benchmark_rows():
     if not frames:
         return []
     df = pd.concat(frames, ignore_index=True)
-    cols = ["val_rmse", "FD001_rmse", "FD001_mae", "FD001_nasa", "FD003_rmse"]
-    agg = df.groupby("config")[cols].agg(["mean", "std"]).sort_values(("FD001_rmse", "mean"))
+    cols = ["val_nasa_mean", "val_rmse", "FD001_rmse", "FD001_mae", "FD001_nasa", "FD003_rmse"]
+    # same order as model selection: validation NASA score, never the test set
+    agg = df.groupby("config")[cols].agg(["mean", "std"]).sort_values(("val_nasa_mean", "mean"))
     seeds = df.groupby("config")["seed"].count()
     rows = []
     for cfg, r in agg.iterrows():
         row = {"config": cfg, "seeds": int(seeds[cfg])}
         for c in cols:
-            row[c] = round(float(r[(c, "mean")]), 2)
-            row[f"{c}_std"] = None if pd.isna(r[(c, "std")]) else round(float(r[(c, "std")]), 2)
+            row[c] = round(float(r[(c, "mean")]), 4)
+            row[f"{c}_std"] = None if pd.isna(r[(c, "std")]) else round(float(r[(c, "std")]), 4)
         rows.append(row)
     return rows
+
+
+def _selected_config():
+    path = os.path.join(ROOT, "results", "selected_model.json")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f).get("config")
 
 
 def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, config_path=DEFAULT_CONFIG):
@@ -70,6 +80,7 @@ def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, c
             "true_rul": int(row.true_rul),
             "error": round(float(row.predicted_rul - row.true_rul), 1),
             "status": health_status(rul),
+            "typical_error": round(official["mae"], 1),
         }
 
     @app.get("/api/health")
@@ -79,7 +90,10 @@ def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, c
             "model": predictor.spec,
             "features": predictor.features,
             "sequence_length": predictor.seq_len,
+            "n_parameters": int(sum(p.numel() for p in predictor.model.parameters())),
             "dataset": dataset,
+            "training_datasets": [dataset] + list(config["data"].get("extra_datasets", [])),
+            "thresholds": {"critical": 30, "warning": 60},
             "checkpoint": {k: (float(v) if isinstance(v, (int, float)) else v) for k, v in predictor.checkpoint_info.items()},
         })
 
@@ -161,6 +175,7 @@ def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, c
             "error_histogram": [{"from": int(a), "to": int(b), "count": int(c)} for a, b, c in zip(edges[:-1], edges[1:], counts)],
             "scatter": [{"unit": int(r.unit), "true_rul": int(r.true_rul), "predicted_rul": round(float(r.predicted_rul), 1)} for r in fleet.itertuples()],
             "benchmark": _benchmark_rows(),
+            "selected_config": _selected_config(),
         })
 
     return app

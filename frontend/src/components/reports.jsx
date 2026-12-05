@@ -1,155 +1,159 @@
-/* Model Performance / Reports Page */
+/* Model Performance: real test-set metrics (GET /api/metrics) and architecture (GET /api/health) */
+import { Fragment } from 'react';
+import { useApi } from '../api.js';
+import { configLabel, fmtSigned } from '../utils.js';
+import { ErrorHistogram, Legend, ScatterChart } from './charts.jsx';
+import { ApiError, Loading } from './common.jsx';
 
-function MetricCard({ label, value, unit, foot, better }) {
+function MetricCard({ label, value, unit, foot }) {
   return (
     <div className="card kpi info" style={{ padding: '20px 22px' }}>
       <div className="kpi-label">{label}</div>
       <div className="kpi-value" style={{ fontSize: 44, marginTop: 12 }}>
         {value} <span style={{ fontSize: 14, color: 'var(--text-dim)', fontFamily: 'Inter, sans-serif', fontWeight: 400 }}>{unit}</span>
       </div>
-      <div className="kpi-foot" style={{ marginTop: 12 }}>
-        <span style={{ color: '#6EE7B7' }}>● {better}</span>
-        <span style={{ color: 'var(--text-mute)' }}>{foot}</span>
-      </div>
+      <div className="kpi-foot" style={{ marginTop: 12 }}><span style={{ color: 'var(--text-mute)' }}>{foot}</span></div>
     </div>
   );
 }
 
-function BenchmarkTable({ rows }) {
+const pm = (mean, std, digits = 2) => (mean == null ? '—' : std == null ? mean.toFixed(digits) : `${mean.toFixed(digits)} ± ${std.toFixed(digits)}`);
+
+function BenchmarkTable({ rows, selected }) {
+  if (!rows.length) {
+    return (
+      <div className="card card-pad">
+        <h3 className="card-title">Benchmark</h3>
+        <div className="note">No experiment results yet. Run <span className="mono">python src/experiments.py</span> and <span className="mono">python src/baselines.py</span>.</div>
+      </div>
+    );
+  }
   return (
     <div className="card">
       <div className="card-head">
         <div>
-          <h3 className="card-title">Benchmark Comparison</h3>
-          <div className="card-sub">CNN-BiLSTM vs published baselines on NASA CMAPSS FD001 test set</div>
+          <h3 className="card-title">Benchmark: Configurations and Baselines</h3>
+          <div className="card-sub">
+            Mean ± standard deviation over training seeds, same protocol for every row. The deployed model was chosen on
+            validation only (sorted top to bottom); test columns are for reporting.
+          </div>
         </div>
       </div>
       <table className="table">
         <thead>
           <tr>
-            <th style={{ width: '40%' }}>Model</th>
-            <th>RMSE</th>
-            <th>MAE</th>
-            <th>NASA Score</th>
-            <th></th>
+            <th style={{ width: '32%' }}>Model</th>
+            <th>Seeds</th>
+            <th>Val NASA / sample</th>
+            <th>Val RMSE</th>
+            <th>FD001 RMSE</th>
+            <th>FD001 MAE</th>
+            <th>FD001 NASA</th>
+            <th>FD003 RMSE</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map((r, i) => (
-            <tr key={i} style={r.ours ? { background: 'rgba(59,130,246,0.06)' } : {}}>
-              <td>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontWeight: r.ours ? 600 : 400 }}>{r.model}</span>
-                  {r.ours && <span className="badge healthy">Ours</span>}
-                </div>
-              </td>
-              <td className="cell-mono">{r.rmse}</td>
-              <td className="cell-mono">{r.mae}</td>
-              <td className="cell-mono">{r.score}</td>
-              <td>
-                {r.ours ? (
-                  <span className="mono" style={{ fontSize: 11, color: '#6EE7B7' }}>best</span>
-                ) : (
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-mute)' }}>
-                    +{((r.score / rows[0].score - 1) * 100).toFixed(0)}% worse
-                  </span>
-                )}
-              </td>
-            </tr>
-          ))}
+          {rows.map((r) => {
+            const ours = r.config === selected;
+            return (
+              <tr key={r.config} style={ours ? { background: 'rgba(59,130,246,0.06)' } : {}}>
+                <td>
+                  <span style={{ fontWeight: ours ? 600 : 400 }}>{configLabel(r.config)}</span>
+                  {ours && <span className="badge healthy" style={{ marginLeft: 8 }}>deployed</span>}
+                </td>
+                <td className="cell-mono">{r.seeds}</td>
+                <td className="cell-mono">{pm(r.val_nasa_mean, r.val_nasa_mean_std, 3)}</td>
+                <td className="cell-mono">{pm(r.val_rmse, r.val_rmse_std)}</td>
+                <td className="cell-mono">{pm(r.FD001_rmse, r.FD001_rmse_std)}</td>
+                <td className="cell-mono">{pm(r.FD001_mae, r.FD001_mae_std)}</td>
+                <td className="cell-mono">{pm(r.FD001_nasa, r.FD001_nasa_std, 0)}</td>
+                <td className="cell-mono">{pm(r.FD003_rmse, r.FD003_rmse_std)}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
   );
 }
 
-function Arch() {
-  const blocks = [
-    { name: 'Raw Sensors', param: '21 × 30 window' },
-    { name: 'Conv1D', param: '32 filters · k=5' },
-    { name: 'MaxPool', param: 'pool=2' },
-    { name: 'Conv1D', param: '64 filters · k=3' },
-    { name: 'BiLSTM', param: '128 hidden', highlight: true },
-    { name: 'Dense', param: '32 → 1' },
-    { name: 'RUL', param: 'flights' },
-  ];
+function Architecture({ health }) {
+  if (!health) return null;
+  const s = health.model;
+  const blocks = s.model_type === 'cnn_lstm'
+    ? [
+      { name: 'Input', param: `${s.input_size} channels × ${health.sequence_length} cycles` },
+      { name: 'Conv1D + ReLU', param: '32 filters · kernel 3' },
+      { name: 'MaxPool', param: `÷2 → ${Math.floor(health.sequence_length / 2)} steps` },
+      { name: 'BiLSTM', param: `${s.num_layers} layers · ${s.hidden_size} per direction`, highlight: true },
+      { name: 'Dense', param: `${s.hidden_size * 2} → 32 → 1` },
+      { name: 'RUL', param: 'cycles' },
+    ]
+    : [
+      { name: 'Input', param: `${s.input_size} channels × ${health.sequence_length} cycles` },
+      { name: 'LSTM', param: `${s.num_layers} layers · ${s.hidden_size} hidden`, highlight: true },
+      { name: 'Dense', param: `${s.hidden_size} → 1` },
+      { name: 'RUL', param: 'cycles' },
+    ];
   return (
     <div className="card">
       <div className="card-head">
         <div>
-          <h3 className="card-title">Architecture — CNN-BiLSTM</h3>
-          <div className="card-sub">End-to-end inference pipeline · 4.2M params · trained with asymmetric NASA Score loss</div>
+          <h3 className="card-title">Deployed Architecture</h3>
+          <div className="card-sub">
+            {health.n_parameters.toLocaleString()} parameters · trained on {health.training_datasets.join(' + ')} · checkpoint epoch {health.checkpoint.epoch ?? '—'}, seed {health.checkpoint.seed ?? '—'}
+          </div>
         </div>
-        <span className="status-pill"><span className="status-dot" /> deployed v2.4.1</span>
       </div>
       <div className="card-body">
         <div className="arch">
           {blocks.map((b, i) => (
-            <React.Fragment key={i}>
+            <Fragment key={b.name}>
               <div className={`arch-block ${b.highlight ? 'highlight' : ''}`}>
                 <div className="arch-name">{b.name}</div>
                 <div className="arch-param">{b.param}</div>
               </div>
               {i < blocks.length - 1 && <div className="arch-arrow">→</div>}
-            </React.Fragment>
+            </Fragment>
           ))}
         </div>
-        <div style={{
-          marginTop: 8, padding: '12px 16px', borderRadius: 10,
-          background: 'var(--panel-2)', border: '1px solid var(--line)',
-          display: 'flex', gap: 24, fontSize: 12, color: 'var(--text-dim)'
-        }}>
-          <div><span className="mono" style={{ color: '#93C5FD' }}>Loss fn:</span> Asymmetric NASA Score (late predictions penalized exponentially)</div>
-          <div><span className="mono" style={{ color: '#93C5FD' }}>Window:</span> 30 cycles</div>
-          <div><span className="mono" style={{ color: '#93C5FD' }}>Inference:</span> 23ms @ batch=1 on T4 GPU</div>
+        <div className="note">
+          <span className="mono" style={{ color: '#93C5FD' }}>Loss:</span> NASA score (late predictions penalized exponentially more than early ones) ·{' '}
+          <span className="mono" style={{ color: '#93C5FD' }}>Labels:</span> RUL capped at 125 ·{' '}
+          <span className="mono" style={{ color: '#93C5FD' }}>Split:</span> 80/20 by engine
         </div>
       </div>
     </div>
   );
 }
 
-function Reports() {
-  const M = window.AERO.METRICS;
+export default function Reports() {
+  const metrics = useApi('/metrics');
+  const health = useApi('/health');
+  if (metrics.loading) return <Loading label="Loading evaluation…" />;
+  if (metrics.error) return <ApiError message={metrics.error} />;
+
+  const { official: m, capped, rul_cap: cap, dataset } = metrics.data;
+  const points = metrics.data.scatter.map((p) => ({ id: p.unit, x: p.true_rul, y: p.predicted_rul }));
+
   return (
     <div data-screen-label="03 Model Performance">
       <div className="page-head">
         <div>
           <div className="eyebrow">Model Evaluation</div>
           <h1 className="page-title">NASA CMAPSS Benchmark</h1>
-          <div className="page-sub">CNN-BiLSTM model performance on the FD001 test set — 100 engines</div>
-        </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button className="btn">⤓ Download PDF</button>
-          <button className="btn primary">Share Report</button>
+          <div className="page-sub">Deployed model on the {dataset} holdout test set: {m.n} engines, one prediction each at its last recorded cycle</div>
         </div>
       </div>
 
       <div className="grid grid-3" style={{ marginBottom: 16 }}>
-        <MetricCard
-          label="NASA Score"
-          value={M.nasaScore}
-          unit=""
-          better="Best in class"
-          foot="lower is better"
-        />
-        <MetricCard
-          label="RMSE"
-          value={M.rmse}
-          unit="flights"
-          better="−11% vs LSTM baseline"
-          foot="root mean sq error"
-        />
-        <MetricCard
-          label="MAE"
-          value={M.mae}
-          unit="flights"
-          better="−14% vs LSTM baseline"
-          foot="mean absolute error"
-        />
+        <MetricCard label="NASA Score" value={m.nasa.toFixed(0)} foot="sum over engines · lower is better" />
+        <MetricCard label="RMSE" value={m.rmse.toFixed(2)} unit="cycles" foot={`${capped.rmse.toFixed(2)} with true RUL capped at ${cap} (common in papers)`} />
+        <MetricCard label="MAE" value={m.mae.toFixed(2)} unit="cycles" foot={`bias ${fmtSigned(m.bias, 2)} · ${m.within_10_pct.toFixed(0)}% within ±10 cycles`} />
       </div>
 
       <div style={{ marginBottom: 16 }}>
-        <BenchmarkTable rows={window.AERO.BENCHMARK} />
+        <BenchmarkTable rows={metrics.data.benchmark} selected={metrics.data.selected_config} />
       </div>
 
       <div className="grid grid-2" style={{ marginBottom: 16 }}>
@@ -157,48 +161,37 @@ function Reports() {
           <div className="card-head">
             <div>
               <h3 className="card-title">Predicted vs Actual RUL</h3>
-              <div className="card-sub">100 test engines · colored by error magnitude</div>
+              <div className="card-sub">{m.n} test engines · colored by absolute error</div>
             </div>
-            <div className="legend">
-              <div className="legend-item"><span className="legend-swatch" style={{ background: '#10B981' }} /> err &lt; 8</div>
-              <div className="legend-item"><span className="legend-swatch" style={{ background: '#F59E0B' }} /> err &lt; 16</div>
-              <div className="legend-item"><span className="legend-swatch" style={{ background: '#EF4444' }} /> err ≥ 16</div>
-            </div>
+            <Legend items={[
+              { label: 'error < 8', color: '#10B981' },
+              { label: '8–16', color: '#F59E0B' },
+              { label: '≥ 16', color: '#EF4444' },
+            ]} />
           </div>
           <div className="card-body">
-            <ScatterChart points={window.AERO.SCATTER} width={600} height={380} max={130} />
+            <ScatterChart points={points} width={600} height={380} ariaLabel="Predicted versus true RUL for each test engine" />
           </div>
         </div>
         <div className="card">
           <div className="card-head">
             <div>
               <h3 className="card-title">Prediction Error Distribution</h3>
-              <div className="card-sub">Negative = early/safe · Positive = late/dangerous</div>
+              <div className="card-sub">Engines per 5-cycle error band</div>
             </div>
-            <div className="legend">
-              <div className="legend-item"><span className="legend-swatch" style={{ background: '#3B82F6' }} /> Safe early</div>
-              <div className="legend-item"><span className="legend-swatch" style={{ background: '#EF4444' }} /> Late</div>
-            </div>
+            <Legend items={[{ label: 'Early', color: '#3B82F6' }, { label: 'Late', color: '#EF4444' }]} />
           </div>
           <div className="card-body">
-            <ErrorHistogram data={window.AERO.ERROR_HIST} width={600} height={380} />
-            <div style={{
-              marginTop: 4, padding: '10px 14px', borderRadius: 8,
-              background: 'rgba(59,130,246,0.06)', border: '1px solid rgba(59,130,246,0.2)',
-              fontSize: 12.5, color: '#93C5FD'
-            }}>
-              <strong>Asymmetric loss bias:</strong> 68% of predictions skew early — exactly the safe direction.
-              Late predictions (right of zero) get exponentially penalized during training.
+            <ErrorHistogram data={metrics.data.error_histogram} width={600} height={380} ariaLabel="Histogram of prediction errors" />
+            <div className="note">
+              {m.late_pct.toFixed(0)}% of predictions are late (overestimate the remaining life); the largest error is{' '}
+              {m.max_abs_error.toFixed(0)} cycles. Training with the NASA score pushes errors toward the early, safe side.
             </div>
           </div>
         </div>
       </div>
 
-      <Arch />
+      {health.data && <Architecture health={health.data} />}
     </div>
   );
 }
-
-window.Reports = Reports;
-
-export default Reports;
