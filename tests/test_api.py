@@ -1,0 +1,94 @@
+import math
+
+import pytest
+
+import api
+from evaluate import load_test_set
+
+
+@pytest.fixture(scope="module")
+def client():
+    return api.create_app().test_client()
+
+
+@pytest.fixture(scope="module")
+def history(client):
+    features = client.get("/api/health").get_json()["features"]
+    df, true_rul = load_test_set("FD001")
+    engine = df[df.unit == 31]  # 196 recorded cycles
+    return [{f: float(row[f]) for f in features} for _, row in engine.iterrows()], true_rul[30]
+
+
+def test_health_describes_the_model(client):
+    body = client.get("/api/health").get_json()
+    assert body["status"] == "ok"
+    assert body["model"]["input_size"] == len(body["features"]) == 17
+    assert body["sequence_length"] > 0 and body["n_parameters"] > 0
+
+
+def test_predict_from_full_history(client, history):
+    cycles, true_rul = history
+    r = client.post("/api/predict", json={"cycles": cycles})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["cycles_used"] == client.get("/api/health").get_json()["sequence_length"]
+    assert "warning" not in body
+    assert body["status"] in {"critical", "warning", "healthy"}
+    assert abs(body["rul"] - true_rul) < 30
+
+
+def test_single_cycle_is_accepted_with_a_warning(client, history):
+    cycles, _ = history
+    r = client.post("/api/predict", json=cycles[-1])
+    assert r.status_code == 200 and "warning" in r.get_json()
+
+
+@pytest.mark.parametrize("body", [
+    [1, 2, 3],
+    {"cycles": []},
+    {"cycles": "abc"},
+    {"cycles": [{"sensor_2": 1.0}]},
+])
+def test_bad_requests_get_400(client, body):
+    r = client.post("/api/predict", json=body)
+    assert r.status_code == 400 and r.get_json()["error"]
+
+
+def test_non_json_body_gets_400(client):
+    assert client.post("/api/predict", data="not json", content_type="text/plain").status_code == 400
+
+
+def test_non_numeric_and_non_finite_values_get_400(client, history):
+    cycles, _ = history
+    assert client.post("/api/predict", json={"cycles": [dict(cycles[0], sensor_2="abc")]}).status_code == 400
+    assert client.post("/api/predict", json={"cycles": [dict(cycles[0], sensor_2=None)]}).status_code == 400
+    nan_body = '{"cycles": [{"sensor_2": NaN}]}'
+    assert client.post("/api/predict", data=nan_body, content_type="application/json").status_code == 400
+    assert client.post("/api/predict", json={"cycles": [dict(cycles[0], sensor_2=math.inf)]}).status_code == 400
+
+
+def test_payload_size_is_limited(client, history):
+    cycles, _ = history
+    assert client.post("/api/predict", json={"cycles": cycles * 10}).status_code == 400
+
+
+def test_fleet_engine_and_metrics_agree(client):
+    fleet = client.get("/api/fleet").get_json()
+    assert len(fleet["engines"]) == 100
+    assert sum(fleet["counts"].values()) == 100
+
+    e31 = next(e for e in fleet["engines"] if e["unit"] == 31)
+    detail = client.get("/api/engines/31").get_json()
+    assert len(detail["trajectory"]) == detail["n_cycles"] == e31["n_cycles"]
+    # the last point of the trajectory is the fleet prediction
+    assert round(detail["trajectory"][-1]["predicted_rul"]) == e31["predicted_rul"]
+    assert detail["trajectory"][-1]["true_rul"] == e31["true_rul"]
+
+    metrics = client.get("/api/metrics").get_json()
+    assert sum(b["count"] for b in metrics["error_histogram"]) <= 100
+    assert len(metrics["scatter"]) == 100
+    assert metrics["official"]["n"] == 100
+
+
+def test_unknown_engine_is_404(client):
+    assert client.get("/api/engines/999").status_code == 404
