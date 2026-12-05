@@ -170,3 +170,7 @@ The interactive dashboard allows anyone to see the models working in real-time. 
 - [ ] Dockerize the environment for deployment
 
 
+
+## License
+
+MIT, see [LICENSE](LICENSE).
