@@ -101,7 +101,7 @@ function Architecture({ health }) {
         <div>
           <h3 className="card-title">Deployed Architecture</h3>
           <div className="card-sub">
-            {health.n_parameters.toLocaleString()} parameters · trained on {health.training_datasets.join(' + ')} · checkpoint epoch {health.checkpoint.epoch ?? '—'}, seed {health.checkpoint.seed ?? '—'}
+            {health.n_parameters.toLocaleString('en-US')} parameters · trained on {health.training_datasets.join(' + ')} · checkpoint epoch {health.checkpoint.epoch ?? '—'}, seed {health.checkpoint.seed ?? '—'}
           </div>
         </div>
       </div>

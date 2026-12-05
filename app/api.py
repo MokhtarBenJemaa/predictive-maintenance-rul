@@ -43,8 +43,8 @@ def _benchmark_rows():
     for cfg, r in agg.iterrows():
         row = {"config": cfg, "seeds": int(seeds[cfg])}
         for c in cols:
-            row[c] = round(float(r[(c, "mean")]), 4)
-            row[f"{c}_std"] = None if pd.isna(r[(c, "std")]) else round(float(r[(c, "std")]), 4)
+            row[c] = round(float(r[(c, "mean")]), 6)
+            row[f"{c}_std"] = None if pd.isna(r[(c, "std")]) else round(float(r[(c, "std")]), 6)
         rows.append(row)
     return rows
 

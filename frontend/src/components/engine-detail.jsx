@@ -206,7 +206,7 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
               <div className="pipeline mono">
                 <div>→ input: {spec.input_size} channels × last {seqLen} cycles</div>
                 <div>→ normalize: min-max, fitted on training engines only</div>
-                <div>→ model: {spec.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'} · hidden {spec.hidden_size} · {spec.num_layers} layers · {health.data.n_parameters.toLocaleString()} parameters</div>
+                <div>→ model: {spec.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'} · hidden {spec.hidden_size} · {spec.num_layers} layers · {health.data.n_parameters.toLocaleString('en-US')} parameters</div>
                 <div>→ output: <span style={{ color: '#93C5FD' }}>RUL = {e.predicted_rul} cycles</span></div>
               </div>
             )}
