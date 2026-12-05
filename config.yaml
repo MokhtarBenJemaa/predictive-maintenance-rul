@@ -18,6 +18,9 @@ data:
 training:
   # The deep learning model to run (choose "lstm" or "cnn_lstm")
   model_type: "cnn_lstm"
+  # Network size (saved inside each checkpoint, so inference always rebuilds the right architecture)
+  hidden_size: 64
+  num_layers: 2
   # How many sequences to process at once during training
   batch_size: 64
   # The learning rate for the optimizer
@@ -28,6 +31,9 @@ training:
   dropout_rate: 0.2
   # Number of epochs with no val improvement before stopping training early
   early_stopping_patience: 15
+  # Validation mimics the test set: each validation engine is cut at this many random points
+  # and only the window ending at the cut is scored
+  val_cuts_per_engine: 10
 
 system:
   # Set the random seed to make results reproducible 

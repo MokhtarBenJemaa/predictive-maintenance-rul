@@ -11,3 +11,4 @@ frontend/dist/
 # Local-only artifacts
 models/backup/
 .claude/settings.local.json
+runs/

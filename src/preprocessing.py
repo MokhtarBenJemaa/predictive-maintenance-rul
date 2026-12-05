@@ -3,6 +3,9 @@ import pandas as pd
 import numpy as np
 from sklearn.preprocessing import MinMaxScaler
 
+# Absolute path so scripts work no matter which folder they are launched from
+DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "raw")
+
 def load_cmapss_data(data_path):
     """Loads the raw txt file and assigns the standard CMAPSS column names."""
     columns = ['unit', 'cycles', 'setting_1', 'setting_2', 'setting_3']
@@ -12,13 +15,13 @@ def load_cmapss_data(data_path):
     df = pd.read_csv(data_path, sep=r'\s+', header=None, names=columns)
     return df
 
-def load_and_combine_datasets(primary_dataset, extra_datasets, data_dir=None):
+def load_and_combine_datasets(primary_dataset, extra_datasets, data_dir=None, verbose=True):
     """
     Loads a primary CMAPSS dataset and concatenates any extra datasets into one dataframe.
     Unit IDs from each extra dataset are offset to avoid collisions with prior units.
     """
     if data_dir is None:
-        data_dir = os.path.join("data", "raw")
+        data_dir = DATA_DIR
 
     primary_path = os.path.join(data_dir, f"train_{primary_dataset}.txt")
     combined_df = load_cmapss_data(primary_path)
@@ -35,7 +38,8 @@ def load_and_combine_datasets(primary_dataset, extra_datasets, data_dir=None):
         extra_df['unit'] = extra_df['unit'] + unit_offset
 
         combined_df = pd.concat([combined_df, extra_df], ignore_index=True)
-        print(f"  Merged {extra_name}: added {extra_df['unit'].nunique()} engines (units {unit_offset + 1}–{combined_df['unit'].max()})")
+        if verbose:
+            print(f"  Merged {extra_name}: added {extra_df['unit'].nunique()} engines (units {unit_offset + 1}–{combined_df['unit'].max()})")
 
     return combined_df
 

@@ -69,3 +69,12 @@ class CNNLSTMModel(nn.Module):
         out = self.relu(self.fc1(out))
         out = self.fc2(out)
         return out
+
+
+def build_model(model_type, input_size, hidden_size=64, num_layers=2, dropout=0.2):
+    """Single place that turns a model spec (saved inside every checkpoint) into a network."""
+    if model_type == "cnn_lstm":
+        return CNNLSTMModel(input_size=input_size, hidden_size=hidden_size, num_layers=num_layers, dropout=dropout)
+    if model_type == "lstm":
+        return LSTMModel(input_size=input_size, hidden_size=hidden_size, num_layers=num_layers)
+    raise ValueError(f"Unknown model_type {model_type!r} (expected 'cnn_lstm' or 'lstm')")
