@@ -1,10 +1,11 @@
 import os
+import pickle
 import torch
 import pandas as pd
 import numpy as np
 
 # Internal local imports from src modules
-from preprocessing import load_cmapss_data, normalize_features
+from preprocessing import load_cmapss_data
 from train import NASAScore, load_config
 from models import LSTMModel, CNNLSTMModel
 
@@ -27,18 +28,22 @@ def evaluate_pipeline() -> None:
         
     print("Loading True Test Data and RUL Answer Key...")
     test_df = load_cmapss_data(test_path)
-    train_df = load_cmapss_data(train_path) # We load this ONLY to properly fit the scaler
-    
+
     # Load the official answers
     true_rul_df = pd.read_csv(rul_path, header=None, names=['rul'])
     true_rul_array = true_rul_df['rul'].values
-    
+
     # Use only the highly informative features specified in config (dropped flatlines)
     feature_cols = data_cfg['features']
-    
+
     print("Applying Normalization...")
-    # We fit specifically on train_df using our function, and then strictly TRANSFORM test_df
-    _, test_df, _ = normalize_features(train_df, test_df, feature_cols)
+    # Load the scaler fitted during training — guarantees identical normalization bounds
+    scaler_path = os.path.join("models", "scaler.pkl")
+    if not os.path.exists(scaler_path):
+        raise FileNotFoundError(f"Scaler not found at {scaler_path}. Run train.py first to generate it.")
+    with open(scaler_path, "rb") as f:
+        scaler = pickle.load(f)
+    test_df[feature_cols] = scaler.transform(test_df[feature_cols])
     
     print(f"Extracting final {seq_length}-flight sequences for each engine...")
     X_test = []

@@ -1,5 +1,6 @@
 import sys
 import os
+import pickle
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -8,7 +9,7 @@ import torch
 # Add src to the path so we can import our custom neural network modules
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
-from preprocessing import load_cmapss_data, normalize_features
+from preprocessing import load_cmapss_data
 from models import CNNLSTMModel
 from train import load_config
 
@@ -51,19 +52,21 @@ def load_and_prep_data():
     
     # Construct file paths securely
     test_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'raw', f"test_{config['data']['dataset_name']}.txt"))
-    train_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'raw', f"train_{config['data']['dataset_name']}.txt"))
     rul_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'raw', f"RUL_{config['data']['dataset_name']}.txt"))
-    
+    scaler_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'models', 'scaler.pkl'))
+
     # Load raw text data
     test_df = load_cmapss_data(test_path)
-    train_df = load_cmapss_data(train_path)
-    
+
     # Load actual RUL answers (for our secret comparison)
     true_rul_df = pd.read_csv(rul_path, header=None, names=['actual_rul'])
-    
-    # Apply strict normalization rules mathematically
-    _, test_df, _ = normalize_features(train_df, test_df, feature_cols)
-    
+
+    # Use the exact scaler saved by train.py. Re-fitting a new one here (e.g. on train_FD001 only)
+    # shifts the inputs away from what the model learned and wrecks the predictions.
+    with open(scaler_path, 'rb') as f:
+        scaler = pickle.load(f)
+    test_df[feature_cols] = scaler.transform(test_df[feature_cols])
+
     return test_df, true_rul_df
 
 
@@ -99,11 +102,11 @@ try:
         last_sequence = np.vstack([pad, features])
 
     # --- Neural Network Prediction (Inference) ---
-    X_tensor = torch.tensor([last_sequence], dtype=torch.float32).to(device)
+    X_tensor = torch.tensor(np.array([last_sequence]), dtype=torch.float32).to(device)
     with torch.no_grad():
         prediction = model(X_tensor).item()
-        
-    predicted_rul = max(0, int(prediction))
+
+    predicted_rul = max(0, int(round(prediction)))
     
     # Grab the true answer secretly so we can show how accurate the AI is
     actual_rul = int(true_rul_df.iloc[selected_engine - 1]['actual_rul'])

@@ -12,6 +12,8 @@ data:
   rul_max_cap: 125
   # Which CMAPSS sub-dataset to use (FD001 to FD004)
   dataset_name: "FD001"
+  # Additional datasets to combine with the primary one during training ([] to disable)
+  extra_datasets: ["FD003"]
 
 training:
   # The deep learning model to run (choose "lstm" or "cnn_lstm")
@@ -21,7 +23,7 @@ training:
   # The learning rate for the optimizer
   learning_rate: 0.001
   # The number of full passes over the training data
-  epochs: 50
+  epochs: 100
   # Percentage of neurons to drop during training to avoid overfitting
   dropout_rate: 0.2
   # Number of epochs with no val improvement before stopping training early

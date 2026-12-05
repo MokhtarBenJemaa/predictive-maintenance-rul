@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import numpy as np
 from sklearn.preprocessing import MinMaxScaler
@@ -10,6 +11,34 @@ def load_cmapss_data(data_path):
     # The CMAPSS .txt files values are separated by spaces
     df = pd.read_csv(data_path, sep=r'\s+', header=None, names=columns)
     return df
+
+def load_and_combine_datasets(primary_dataset, extra_datasets, data_dir=None):
+    """
+    Loads a primary CMAPSS dataset and concatenates any extra datasets into one dataframe.
+    Unit IDs from each extra dataset are offset to avoid collisions with prior units.
+    """
+    if data_dir is None:
+        data_dir = os.path.join("data", "raw")
+
+    primary_path = os.path.join(data_dir, f"train_{primary_dataset}.txt")
+    combined_df = load_cmapss_data(primary_path)
+
+    for extra_name in extra_datasets:
+        extra_path = os.path.join(data_dir, f"train_{extra_name}.txt")
+        if not os.path.exists(extra_path):
+            raise FileNotFoundError(f"Extra dataset not found at {extra_path}. Please download it first.")
+
+        extra_df = load_cmapss_data(extra_path)
+
+        # Offset unit IDs so they don't collide with any already-loaded units
+        unit_offset = combined_df['unit'].max()
+        extra_df['unit'] = extra_df['unit'] + unit_offset
+
+        combined_df = pd.concat([combined_df, extra_df], ignore_index=True)
+        print(f"  Merged {extra_name}: added {extra_df['unit'].nunique()} engines (units {unit_offset + 1}–{combined_df['unit'].max()})")
+
+    return combined_df
+
 
 def add_rul(df, max_rul_cap=125):
     """Calculates Remaining Useful Life (RUL) for training data."""

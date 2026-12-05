@@ -1,5 +1,6 @@
 import sys
 import os
+import pickle
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -11,7 +12,7 @@ import yaml
 
 # Ensure we can import from the 'src' directory relative to the project root
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
-from preprocessing import load_cmapss_data, normalize_features
+from preprocessing import load_cmapss_data
 from models import CNNLSTMModel
 
 # ==============================================================================
@@ -27,9 +28,13 @@ st.set_page_config(
 # Constants & Status Colors
 CRITICAL_THRESHOLD = 30
 WARNING_THRESHOLD = 80
-SEQUENCE_LENGTH = 30
 MAX_RUL = 125
 MODEL_PATH = "models/best_model.pth"
+SCALER_PATH = "models/scaler.pkl"
+
+# Window length must match what the model was trained on (config.yaml), not a hardcoded guess
+with open(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'config.yaml')), "r") as _f:
+    SEQUENCE_LENGTH = yaml.safe_load(_f)['data']['sequence_length']
 
 COLOR_CRITICAL = "#E24B4A"
 COLOR_WARNING  = "#BA7517"
@@ -71,19 +76,20 @@ def process_data() -> tuple[pd.DataFrame, pd.DataFrame, list, object]:
         feature_cols = ['setting_1', 'setting_2', 'sensor_2', 'sensor_3', 'sensor_4', 'sensor_6', 'sensor_7', 'sensor_8', 'sensor_9', 'sensor_11', 'sensor_12', 'sensor_13', 'sensor_14', 'sensor_15', 'sensor_17', 'sensor_20', 'sensor_21']
     
     test_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'raw', 'test_FD001.txt'))
-    train_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'raw', 'train_FD001.txt'))
     rul_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'raw', 'RUL_FD001.txt'))
     
     if not os.path.exists(test_path) or not os.path.exists(rul_path):
         st.error("NASA CMAPSS Text files missing. Please ensure test_FD001.txt and RUL_FD001.txt are inside data/raw/")
         return None, None, None, None
         
-    test_df_raw = load_cmapss_data(test_path)
-    train_df_raw = load_cmapss_data(train_path)
+    test_df = load_cmapss_data(test_path)
     true_rul_df = pd.read_csv(rul_path, header=None, names=['rul'])
-    
-    # Return the fitted scaler object so we can use it to mathematically scale user uploads!
-    _, test_df, scaler = normalize_features(train_df_raw, test_df_raw, feature_cols)
+
+    # Use the exact scaler saved by train.py (also used to scale user uploads).
+    # Re-fitting a new scaler here shifts the inputs away from what the model learned.
+    with open(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', SCALER_PATH)), 'rb') as f:
+        scaler = pickle.load(f)
+    test_df[feature_cols] = scaler.transform(test_df[feature_cols])
     return test_df, true_rul_df, feature_cols, scaler
 
 def run_fleet_inference(test_df: pd.DataFrame, model: nn.Module, feature_cols: list) -> pd.DataFrame:
@@ -104,7 +110,7 @@ def run_fleet_inference(test_df: pd.DataFrame, model: nn.Module, feature_cols: l
             
         x_tensor = torch.tensor([seq], dtype=torch.float32).to(device)
         with torch.no_grad():
-            pred = max(0, int(model(x_tensor).item()))
+            pred = max(0, int(round(model(x_tensor).item())))
         predictions.append({"unit_id": int(uid), "predicted_rul": pred})
         
     return pd.DataFrame(predictions)
@@ -433,7 +439,7 @@ def main() -> None:
                             x_tensor = torch.tensor([seq], dtype=torch.float32).to(device)
                             
                             with torch.no_grad():
-                                pred_rul = max(0, int(model(x_tensor).item()))
+                                pred_rul = max(0, int(round(model(x_tensor).item())))
 
                             # Predict Output Formatting
                             st.divider()

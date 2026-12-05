@@ -1,0 +1,13 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Frontend build output / deps
+node_modules/
+frontend/dist/
+
+# Local-only artifacts
+models/backup/
+.claude/settings.local.json

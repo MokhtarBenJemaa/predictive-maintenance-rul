@@ -19,22 +19,20 @@ Our model acts as an early warning system. By constantly looking at sensor data 
 ```text
 predictive_maintenance/
 ├── data/
-│   ├── raw/                   # Raw NASA CMAPSS dataset files go here
-│   └── processed/             # Cleaned, normalized, and sliding-window data arrays
+│   └── raw/                   # NASA CMAPSS dataset files (FD001–FD004, included)
 ├── models/
-│   └── best_model.pth         # Saved weights of the trained PyTorch model
-├── notebooks/
-│   └── 01_exploration.ipynb   # Step-by-step Jupyter notebook for visualizing the data
+│   ├── best_model.pth         # Saved weights of the trained PyTorch model
+│   └── scaler.pkl             # MinMaxScaler fitted during training (used by every inference path)
 ├── src/
-│   ├── __init__.py            # Makes the src folder a Python module
-│   ├── config.py              # Configuration loading from config.yaml
 │   ├── dataset.py             # PyTorch Dataset class for feeding data to the model
-│   ├── evaluate.py            # Code to test the model and calculate RMSE/NASA score
-│   ├── models.py              # PyTorch definitions for LSTM and CNN-LSTM models
-│   ├── preprocessing.py       # Code to normalize sensors and build sequence windows
-│   └── train.py               # The main training loop 
+│   ├── evaluate.py            # Scores the model on the holdout test set (RMSE / MAE / NASA score)
+│   ├── models.py              # PyTorch definitions for LSTM and CNN-BiLSTM models
+│   ├── preprocessing.py       # Loading, RUL labels, normalization, sliding windows
+│   └── train.py               # The main training loop
 ├── app/
-│   └── app.py                 # The interactive Streamlit dashboard code
+│   ├── app.py                 # Streamlit dashboard
+│   └── api.py                 # Flask REST API (/health, /predict)
+├── dashboard/                 # Static React dashboard (open index.html; Predict page calls the API)
 ├── config.yaml                # Editable parameters for training and data
 ├── requirements.txt           # List of required Python packages
 └── README.md                  # This documentation file!
@@ -51,8 +49,8 @@ You need **Python 3.9+**, **pip**, and **git** installed on your machine.
 
 ```powershell
 # 1. Clone the repository
-git clone https://github.com/yourusername/predictive-maintenance.git
-cd predictive-maintenance
+git clone https://github.com/MokhtarBenJemaa/predictive-maintenance-rul.git
+cd predictive-maintenance-rul
 
 # 2. Create and activate a virtual environment
 python -m venv venv
@@ -61,8 +59,9 @@ python -m venv venv
 # 3. Install dependencies
 pip install -r requirements.txt
 
-# 4. Run training (downloads CMAPSS data automatically if missing and trains model)
+# 4. Train the model (CMAPSS data is already in data/raw/), then score it on the test set
 python src/train.py
+python src/evaluate.py
 
 # 5. Launch dashboard
 streamlit run app/app.py
@@ -72,8 +71,8 @@ streamlit run app/app.py
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/yourusername/predictive-maintenance.git
-cd predictive-maintenance
+git clone https://github.com/MokhtarBenJemaa/predictive-maintenance-rul.git
+cd predictive-maintenance-rul
 
 # 2. Create and activate a virtual environment
 python3 -m venv venv
@@ -82,8 +81,9 @@ source venv/bin/activate
 # 3. Install dependencies
 pip install -r requirements.txt
 
-# 4. Run training (downloads CMAPSS data automatically if missing and trains model)
+# 4. Train the model (CMAPSS data is already in data/raw/), then score it on the test set
 python src/train.py
+python src/evaluate.py
 
 # 5. Launch dashboard
 streamlit run app/app.py
@@ -91,23 +91,25 @@ streamlit run app/app.py
 
 ## How it works
 
-- **Data Pipeline:** We use a *sliding window* approach, taking a consecutive sequence of past sensor readings (e.g., the last 30 flights) to predict the RUL. The raw sensor data is normalized, and the target RUL is capped at a maximum of 125 cycles to prevent the model from struggling to predict far into the future when the engine is practically healthy.
-- **Model Architecture:** The core model uses LSTM (Long Short-Term Memory) layers to find patterns over time, followed by dropout to prevent overfitting, and finally a fully connected output layer that outputs a single number: the predicted RUL. You can also switch to a CNN-LSTM architecture that extracts spatial features before learning time patterns.
-- **Loss Function:** We use an Asymmetric RMSE loss function. *We penalize late predictions more heavily than early predictions because overestimating the lifespan of an engine can lead to catastrophic failure, whereas underestimating it only requires early maintenance.*
+- **Data Pipeline:** We use a *sliding window* approach, taking the last 40 cycles of sensor readings to predict the RUL. Training uses FD001 + FD003 (same operating condition), split 80/20 **by engine** so no engine appears in both train and validation. Sensors are min-max normalized with a scaler fitted on training engines only and saved to `models/scaler.pkl`. The target RUL is capped at 125 cycles (piecewise-linear degradation).
+- **Model Architecture:** The default model is a CNN-BiLSTM: a 1D convolution over time extracts local patterns, max-pooling halves the sequence, a 2-layer bidirectional LSTM models the trend, and two dense layers output the predicted RUL. A plain LSTM baseline is available with `model_type: "lstm"`.
+- **Loss Function:** The model is trained directly on the NASA scoring function. *It penalizes late predictions more heavily than early ones, because overestimating an engine's remaining life can lead to failure, whereas underestimating it only means earlier maintenance.*
 - **Key Metrics:** 
   - **RMSE (Root Mean Squared Error):** Standard error measurement.
   - **MAE (Mean Absolute Error):** How many flights our prediction is off by on average.
-  - **NASA Scoring Function:** An exponential penalty function that harshly penalizes over-estimating the RUL.
-  $$Score = \sum_{i=1}^n \left( e^{\frac{d_i}{13}} - 1 \right) \text{for } d_i < 0 \text{ AND } \sum_{i=1}^n \left( e^{\frac{d_i}{10}} - 1 \right) \text{for } d_i \ge 0$$
+  - **NASA Scoring Function:** An exponential penalty function that harshly penalizes over-estimating the RUL, with $d_i = \text{predicted}_i - \text{true}_i$:
+  $$Score = \sum_{d_i < 0} \left( e^{-\frac{d_i}{13}} - 1 \right) + \sum_{d_i \ge 0} \left( e^{\frac{d_i}{10}} - 1 \right)$$
 
 ## Results
 
-Here are the typical benchmark scores on the NASA CMAPSS FD001 test set. 
+Measured with `python src/evaluate.py` on the official holdout test sets (one engine = one prediction at its last recorded cycle; set `dataset_name: "FD003"` in `config.yaml` to score FD003). Single training run, seed 42.
 
-| Model | RMSE | MAE | NASA Score |
+| Test set | RMSE | MAE | NASA Score |
 | :--- | :--- | :--- | :--- |
-| LSTM Base | ~15.2 | ~11.8 | ~350 |
-| CNN-LSTM  | ~13.5 | ~10.1 | ~280 |
+| FD001 (100 engines) | 14.37 | 10.19 | 307 |
+| FD003 (100 engines) | 13.61 | 10.03 | 271 |
+
+Many papers also cap the *true* test RUL at 125 before scoring; with that convention the FD001 RMSE is 12.82. State which convention you use when comparing against published numbers.
 
 ## Configuration
 
@@ -115,24 +117,30 @@ All training and data generation parameters are located in `config.yaml`. Before
 
 ```yaml
 data:
-  # The length of the sliding window (number of past cycles) to look at 
-  sequence_length: 30
-  # Maximum cap on RUL to improve early-life prediction stability 
+  # The informative sensors/settings fed to the model (flatlined sensors dropped)
+  features: ['setting_1', 'setting_2', 'sensor_2', ...]   # 17 columns, see config.yaml
+  # The length of the sliding window (number of past cycles) to look at
+  sequence_length: 40
+  # Maximum cap on RUL to improve early-life prediction stability
   rul_max_cap: 125
   # Which CMAPSS sub-dataset to use (FD001 to FD004)
   dataset_name: "FD001"
+  # Additional datasets to combine with the primary one during training ([] to disable)
+  extra_datasets: ["FD003"]
 
 training:
   # The deep learning model to run (choose "lstm" or "cnn_lstm")
-  model_type: "lstm"
+  model_type: "cnn_lstm"
   # How many sequences to process at once during training
   batch_size: 64
   # The learning rate for the optimizer
   learning_rate: 0.001
-  # The number of full passes over the training data
-  epochs: 50
+  # The maximum number of full passes over the training data
+  epochs: 100
   # Percentage of neurons to drop during training to avoid overfitting
   dropout_rate: 0.2
+  # Number of epochs with no val improvement before stopping training early
+  early_stopping_patience: 15
 
 system:
   # Set the random seed to make results reproducible 
@@ -140,8 +148,6 @@ system:
 ```
 
 ## Streamlit dashboard
-
-![Predictive Maintenance Dashboard Screenshot](assets/dashboard_screenshot.png "Streamlit Dashboard")
 
 The interactive dashboard allows anyone to see the models working in real-time. Features include:
 - **RUL Gauge:** A color-coded visual showing the predicted number of flights remaining.
@@ -155,18 +161,12 @@ The interactive dashboard allows anyone to see the models working in real-time. 
 - [x] Build custom exponential NASA Scoring loss function
 - [x] Train baseline LSTM model with `ReduceLROnPlateau` scheduler
 - [x] Create strict benchmarking logic (`evaluate.py`)
-- [ ] Build interactive Streamlit dashboard (`app.py`)
-- [ ] Add FD002, FD003, FD004 datasets
+- [x] Build interactive Streamlit dashboard (`app/app.py`)
+- [x] Add FD003 to training (same operating condition as FD001)
+- [x] Build a REST API (Flask, `app/api.py`)
+- [ ] Add FD002 / FD004 (six operating conditions: needs per-condition normalization)
 - [ ] Build a Transformer-based model architecture
 - [ ] Export model to ONNX for fast inference
 - [ ] Dockerize the environment for deployment
-- [ ] Build a REST API using FastAPI
 
-## Contributing and License
 
-We welcome beginner contributors! Here is the standard way to contribute:
-1. **Fork** the repository to your own GitHub account.
-2. Create a new **branch** (`git checkout -b feature/awesome-addition`).
-3. Push your code and open a **Pull Request (PR)** against our main branch.
-
-**License:** This project is licensed under the MIT License. You are free to use, modify, and distribute the code for private or commercial purposes.

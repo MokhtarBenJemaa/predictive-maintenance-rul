@@ -1,5 +1,6 @@
 import os
 import yaml
+import pickle
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -9,7 +10,7 @@ import pandas as pd
 from typing import Dict, Any, Tuple
 
 # Internal local imports from src modules
-from preprocessing import load_cmapss_data, add_rul, normalize_features, create_sequences
+from preprocessing import load_and_combine_datasets, add_rul, normalize_features, create_sequences
 from dataset import CMAPSSDataset
 from models import LSTMModel, CNNLSTMModel
 
@@ -84,13 +85,9 @@ def train_pipeline() -> None:
     torch.manual_seed(sys_cfg['seed'])
     
     # 2. Data Loading & Preprocessing
-    print("Loading raw text data...")
-    data_path = os.path.join("data", "raw", f"train_{data_cfg['dataset_name']}.txt")
-    
-    if not os.path.exists(data_path):
-        raise FileNotFoundError(f"Dataset not found at {data_path}. Please download it and place it there first.")
-        
-    df = load_cmapss_data(data_path)
+    extra_datasets = data_cfg.get('extra_datasets', [])
+    print(f"Loading dataset: {data_cfg['dataset_name']}" + (f" + {extra_datasets}" if extra_datasets else "") + "...")
+    df = load_and_combine_datasets(data_cfg['dataset_name'], extra_datasets)
     df = add_rul(df, max_rul_cap=data_cfg['rul_max_cap'])
     
     # 3. Secure 80/20 Train/Validation Split
@@ -100,7 +97,13 @@ def train_pipeline() -> None:
     # 4. Normalize Sensors
     # Extract only the highly informative feature columns defined in config (drops useless noise)
     feature_cols = data_cfg['features']
-    train_df, val_df, _ = normalize_features(train_df, val_df, feature_cols)
+    train_df, val_df, scaler = normalize_features(train_df, val_df, feature_cols)
+
+    # Persist the scaler so evaluate.py uses the exact same normalization bounds
+    scaler_path = os.path.join("models", "scaler.pkl")
+    with open(scaler_path, "wb") as f:
+        pickle.dump(scaler, f)
+    print(f"Scaler saved to {scaler_path}")
     
     # 5. Extract Sliding Sequences
     print(f"Extracting sliding sequences of length {data_cfg['sequence_length']}...")
@@ -122,9 +125,9 @@ def train_pipeline() -> None:
     if train_cfg.get('model_type') == 'cnn_lstm':
         print("Initializing High-Performance CNN-LSTM Architecture...")
         model = CNNLSTMModel(
-            input_size=num_features, 
-            hidden_size=64, 
-            num_layers=2, 
+            input_size=num_features,
+            hidden_size=64,
+            num_layers=2,
             dropout=train_cfg.get('dropout_rate', 0.2)
         ).to(device)
     else:
