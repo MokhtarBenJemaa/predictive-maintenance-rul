@@ -5,7 +5,7 @@ Flask REST API serving the trained RUL model.
 
 Endpoints (all JSON):
     GET  /api/health                 model + config info
-    POST /api/predict                RUL from an engine's recent sensor history
+    POST /api/predict                RUL (and its range) from an engine's recent sensor history
     GET  /api/fleet                  prediction for every engine of the holdout test set
     GET  /api/engines/<unit>         one test engine: sensor history + prediction over time
     GET  /api/metrics                test-set accuracy, error distribution, benchmark table
@@ -21,7 +21,7 @@ from flask_cors import CORS
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "src"))
-from inference import DEFAULT_MODEL_PATH, DEFAULT_SCALER_PATH, Predictor, health_status  # noqa: E402
+from inference import DEFAULT_SCALER_PATH, Predictor, health_status, load_deployed_predictor  # noqa: E402
 from evaluate import evaluate_predictor, load_test_set  # noqa: E402
 from train import DEFAULT_CONFIG, load_config  # noqa: E402
 
@@ -49,6 +49,16 @@ def _benchmark_rows():
     return rows
 
 
+def _ensemble_report():
+    """Validation and test comparison written by src/ensemble.py (one network, average, boosting, ensemble)."""
+    path = os.path.join(ROOT, "results", "ensemble.json")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        report = json.load(f)
+    return {k: report[k] for k in ("nn_weight", "validation", "test") if k in report}
+
+
 def _selected_config():
     path = os.path.join(ROOT, "results", "selected_model.json")
     if not os.path.exists(path):
@@ -57,9 +67,17 @@ def _selected_config():
         return json.load(f).get("config")
 
 
-def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, config_path=DEFAULT_CONFIG):
+def _range(low, high):
+    """JSON form of a RUL range; rul_high is None when there is no upper end (a healthy-looking engine)."""
+    return {"rul_low": max(0, int(round(float(low)))),
+            "rul_high": int(round(float(high))) if np.isfinite(high) else None}
+
+
+def create_app(model_path=None, scaler_path=DEFAULT_SCALER_PATH, config_path=DEFAULT_CONFIG):
+    """Serves the deployed model (the ensemble when built), or the checkpoint at model_path if given."""
     config = load_config(config_path)
-    predictor = Predictor(model_path, scaler_path, config=config)
+    predictor = load_deployed_predictor(config) if model_path is None else Predictor(model_path, scaler_path, config=config)
+    has_range = predictor.interval_for(np.zeros(1)) is not None  # the ensemble has a calibrated RUL range
     dataset = config["data"]["dataset_name"]
     rul_cap = config["data"]["rul_max_cap"]
 
@@ -77,10 +95,24 @@ def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, c
             "unit": int(row.unit),
             "n_cycles": int(row.n_cycles),
             "predicted_rul": rul,
+            **(_range(row.rul_low, row.rul_high) if has_range else {}),
             "true_rul": int(row.true_rul),
             "error": round(float(row.predicted_rul - row.true_rul), 1),
             "status": health_status(rul),
             "typical_error": round(official["mae"], 1),
+        }
+
+    def range_report():
+        """How often the true RUL of the test engines falls inside the predicted range."""
+        if not has_range:
+            return None
+        truth, low, high = fleet["true_rul"], fleet["rul_low"], fleet["rul_high"]
+        closed = np.isfinite(high)
+        return {
+            "level": predictor.interval_level,
+            "coverage": round(float(((truth >= low) & (truth <= high)).mean()), 3),
+            "open_ended_pct": round(float((~closed).mean() * 100), 1),
+            "mean_width_closed": round(float((high - low)[closed].mean()), 1) if closed.any() else None,
         }
 
     @app.get("/api/health")
@@ -90,7 +122,8 @@ def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, c
             "model": predictor.spec,
             "features": predictor.features,
             "sequence_length": predictor.seq_len,
-            "n_parameters": int(sum(p.numel() for p in predictor.model.parameters())),
+            "n_parameters": predictor.n_parameters,
+            "ensemble": predictor.describe() if hasattr(predictor, "describe") else None,
             "dataset": dataset,
             "training_datasets": [dataset] + list(config["data"].get("extra_datasets", [])),
             "thresholds": {"critical": 30, "warning": 60},
@@ -122,8 +155,10 @@ def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, c
 
         pred = predictor.predict_history(raw)
         rul = max(0, int(round(pred)))
+        interval = predictor.interval_for(np.array([pred]))
         body = {
             "rul": rul,
+            **(_range(interval[0][0], interval[1][0]) if interval is not None else {}),
             "rul_raw": round(pred, 2),
             "status": health_status(rul),
             "cycles_received": len(cycles),
@@ -152,14 +187,20 @@ def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, c
         if unit not in trajectory_cache:
             trajectory_cache[unit] = predictor.predict_trajectory(raw[predictor.features])
         traj = trajectory_cache[unit]
+        interval = predictor.interval_for(traj)
         n = len(raw)
         final_true = float(true_rul[unit - 1])
+        points = []
+        # what the model would have predicted after each cycle (and its range), vs the true RUL at that cycle
+        for i, (c, p) in enumerate(zip(raw["cycles"], traj)):
+            point = {"cycle": int(c), "predicted_rul": round(max(0.0, float(p)), 1), "true_rul": final_true + (n - 1 - i)}
+            if interval is not None:
+                point.update(_range(interval[0][i], interval[1][i]))
+            points.append(point)
         return jsonify({
             **engine_summary(row),
             "cycles": raw["cycles"].astype(int).tolist(),
-            # what the model would have predicted after each cycle, vs the true RUL at that cycle
-            "trajectory": [{"cycle": int(c), "predicted_rul": round(max(0.0, float(p)), 1),
-                            "true_rul": final_true + (n - 1 - i)} for i, (c, p) in enumerate(zip(raw["cycles"], traj))],
+            "trajectory": points,
             "sensors": {f: raw[f].round(4).tolist() for f in predictor.features},
         })
 
@@ -171,11 +212,13 @@ def create_app(model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, c
             "dataset": dataset,
             "official": official,
             "capped": capped,
+            "range": range_report(),
             "rul_cap": rul_cap,
             "error_histogram": [{"from": int(a), "to": int(b), "count": int(c)} for a, b, c in zip(edges[:-1], edges[1:], counts)],
             "scatter": [{"unit": int(r.unit), "true_rul": int(r.true_rul), "predicted_rul": round(float(r.predicted_rul), 1)} for r in fleet.itertuples()],
             "benchmark": _benchmark_rows(),
             "selected_config": _selected_config(),
+            "ensemble": _ensemble_report(),
         })
 
     return app

@@ -57,3 +57,12 @@ export function engineCycles(engine, features) {
 }
 
 export const fmtSigned = (v, digits = 0) => `${v > 0 ? '+' : ''}${Number(v).toFixed(digits)}`;
+
+/** A RUL range as text: "25–45", or "≥ 98" when it has no upper end (the engine still looks healthy). */
+export function fmtRange(low, high) {
+  if (low == null) return '';
+  return high == null ? `≥ ${low}` : `${low}–${high}`;
+}
+
+/** Whether a value lies inside a range whose upper end may be open (null). */
+export const inRange = (v, low, high) => low != null && v >= low && (high == null || v <= high);

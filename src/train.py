@@ -202,15 +202,20 @@ def _fit(spec, X_train, y_train, X_val, y_val, train_cfg, device, loader_seed, c
     return best, epoch, best_collapsed
 
 
-def train_pipeline(config: Dict[str, Any], out_dir: str = DEFAULT_OUT_DIR, seed: int = None, verbose: bool = True) -> Dict[str, Any]:
+def train_pipeline(config: Dict[str, Any], out_dir: str = DEFAULT_OUT_DIR, seed: int = None, verbose: bool = True,
+                   split_seed: int = None) -> Dict[str, Any]:
     """
     Trains one model and saves the best checkpoint (by test-like validation NASA score) and the
     fitted scaler to out_dir. Returns a summary of the run.
+
+    `seed` sets the initial weights and batch order. `split_seed` (default: same as seed) sets the
+    train/validation engine split and the validation cut points; ensemble members share one.
     """
     log = print if verbose else (lambda *args, **kwargs: None)
     data_cfg = config['data']
     train_cfg = config['training']
     seed = config['system']['seed'] if seed is None else seed
+    split_seed = seed if split_seed is None else split_seed
     set_seed(seed)
     started = time.time()
 
@@ -221,8 +226,8 @@ def train_pipeline(config: Dict[str, Any], out_dir: str = DEFAULT_OUT_DIR, seed:
     df = add_rul(df, max_rul_cap=data_cfg['rul_max_cap'])
 
     # 2. 80/20 Train/Validation Split by engine
-    train_df, val_df = split_by_unit(df, train_ratio=0.8, seed=seed)
-    log(f"Split by engine. Train engines: {train_df['unit'].nunique()}, Val engines: {val_df['unit'].nunique()} (seed {seed})")
+    train_df, val_df = split_by_unit(df, train_ratio=0.8, seed=split_seed)
+    log(f"Split by engine. Train engines: {train_df['unit'].nunique()}, Val engines: {val_df['unit'].nunique()} (split seed {split_seed})")
 
     # 3. Normalize Sensors (fit on training engines only) and persist the scaler
     feature_cols = data_cfg['features']
@@ -236,7 +241,7 @@ def train_pipeline(config: Dict[str, Any], out_dir: str = DEFAULT_OUT_DIR, seed:
 
     # 4. Training windows (every sliding window) and test-like validation windows
     X_train, y_train = create_sequences(train_df, seq_len, feature_cols)
-    X_val, y_val = make_test_like_windows(val_df, seq_len, feature_cols, train_cfg.get('val_cuts_per_engine', 10), seed)
+    X_val, y_val = make_test_like_windows(val_df, seq_len, feature_cols, train_cfg.get('val_cuts_per_engine', 10), split_seed)
     log(f"Windows of length {seq_len}: {len(X_train)} train, {len(X_val)} test-like validation")
 
     # 5. Model spec. The network predicts standardized RUL; mean and std of the training targets map
@@ -246,7 +251,7 @@ def train_pipeline(config: Dict[str, Any], out_dir: str = DEFAULT_OUT_DIR, seed:
             "output_offset": float(np.mean(y_train)), "output_scale": float(np.std(y_train))}
     checkpoint_path = os.path.join(out_dir, "best_model.pth")
     meta = {'model_spec': spec, 'features': list(feature_cols), 'sequence_length': seq_len,
-            'rul_max_cap': data_cfg['rul_max_cap'], 'seed': seed}
+            'rul_max_cap': data_cfg['rul_max_cap'], 'seed': seed, 'split_seed': split_seed}
 
     # 6. Train; if the best model only predicts a constant (a collapsed run), restart from fresh weights.
     #    The data split and scaler stay the same: only the initial weights and batch order change.
@@ -261,7 +266,7 @@ def train_pipeline(config: Dict[str, Any], out_dir: str = DEFAULT_OUT_DIR, seed:
         log(f"\nAttempt {attempt + 1}: the best model predicts an almost constant RUL (collapsed run). "
             + ("Restarting from fresh weights." if attempt < max_restarts else "No restarts left."))
 
-    summary = {**best, "seed": seed, "epochs_run": epoch, "restarts": attempt, "collapsed": collapsed,
+    summary = {**best, "seed": seed, "split_seed": split_seed, "epochs_run": epoch, "restarts": attempt, "collapsed": collapsed,
                "train_seconds": round(time.time() - started, 1), "out_dir": out_dir}
     if collapsed:
         log(f"WARNING: still collapsed after {max_restarts} restarts; the saved model is not usable.")

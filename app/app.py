@@ -12,7 +12,9 @@ import streamlit as st
 # Add src to the path so we can import the project's modules
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
-from inference import Predictor, health_status
+import numpy as np
+
+from inference import health_status, load_deployed_predictor
 from evaluate import evaluate_predictor, load_test_set
 from train import load_config
 
@@ -24,8 +26,8 @@ st.set_page_config(page_title="AI Predictive Maintenance", page_icon="✈️", l
 @st.cache_resource
 def load_predictor():
     config = load_config()
-    # Uses the scaler and architecture saved with the checkpoint, exactly like evaluate.py
-    return Predictor(config=config), config
+    # The deployed model (the ensemble when built), with the scaler saved at training time, like the API
+    return load_deployed_predictor(config), config
 
 
 @st.cache_data
@@ -43,8 +45,14 @@ try:
     with st.spinner("Loading the model..."):
         predictor, config = load_predictor()
     model_name = "CNN-BiLSTM" if predictor.spec["model_type"] == "cnn_lstm" else "LSTM"
-    st.markdown(f"The {model_name} network reads the last {predictor.seq_len} cycles of an engine's sensor history "
-                "and predicts how many flight cycles remain before failure.")
+    if hasattr(predictor, "describe"):
+        n_networks = predictor.describe()["networks"]
+        st.markdown(f"{n_networks} {model_name} networks and a gradient-boosting model read the last {predictor.seq_len} "
+                    "cycles of an engine's sensor history and predict how many flight cycles remain before failure, "
+                    "with a range calibrated on validation engines.")
+    else:
+        st.markdown(f"The {model_name} network reads the last {predictor.seq_len} cycles of an engine's sensor history "
+                    "and predicts how many flight cycles remain before failure.")
     st.divider()
     with st.spinner("Scoring the test engines..."):
         dataset = config['data']['dataset_name']
@@ -75,6 +83,10 @@ try:
     col1, col2, col3 = st.columns(3)
     with col1:
         st.metric(label="🔮 Predicted cycles remaining", value=f"{predicted_rul}")
+        if "rul_low" in row:
+            level = int(predictor.interval_level * 100)
+            st.caption(f"{level}% range: at least {max(0, round(row['rul_low']))} cycles" if not np.isfinite(row['rul_high'])
+                       else f"{level}% range: {max(0, round(row['rul_low']))}–{round(row['rul_high'])} cycles")
     with col2:
         st.metric(label="🎯 True remaining cycles (official answer)", value=f"{actual_rul}")
     with col3:

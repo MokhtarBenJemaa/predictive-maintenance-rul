@@ -1,0 +1,49 @@
+{
+  "members": [
+    "member_0.pth",
+    "member_1.pth",
+    "member_2.pth",
+    "member_3.pth",
+    "member_4.pth"
+  ],
+  "member_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "split_seed": 42,
+  "gbm": "gbm.pkl",
+  "nn_weight": 0.6,
+  "interval": {
+    "level": 0.8,
+    "edges": [
+      25,
+      50,
+      75,
+      100
+    ],
+    "lo": [
+      -2.72,
+      -4.82,
+      -12.86,
+      -19.27,
+      -12.7
+    ],
+    "hi": [
+      3.25,
+      8.77,
+      12.04,
+      30.74,
+      null
+    ],
+    "n_per_band": [
+      312,
+      269,
+      248,
+      304,
+      867
+    ]
+  }
+}

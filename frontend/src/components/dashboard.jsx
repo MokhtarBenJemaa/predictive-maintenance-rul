@@ -1,7 +1,7 @@
 /* Fleet Overview: real predictions for every engine of the holdout test set (GET /api/fleet) */
 import { useMemo, useState } from 'react';
 import { useApi } from '../api.js';
-import { downloadText, fmtSigned, toCsv } from '../utils.js';
+import { downloadText, fmtRange, fmtSigned, toCsv } from '../utils.js';
 import { DATASET_FACTS } from '../fields.js';
 import { BarChart, ChartTooltip, Legend } from './charts.jsx';
 import { ApiError, Loading, StatusBadge } from './common.jsx';
@@ -25,12 +25,13 @@ function KpiCard({ label, value, foot, kind }) {
   );
 }
 
-function FleetMap({ engines, dataset, onEngineClick }) {
+function FleetMap({ engines, dataset, level, onEngineClick }) {
   const [tip, setTip] = useState(null);
   const show = (e, ev) => setTip({
     x: ev.clientX, y: ev.clientY, title: `Engine #${e.unit} · ${e.status}`,
     rows: [
       { label: 'Predicted RUL', value: `${e.predicted_rul} cycles` },
+      ...(e.rul_low != null ? [{ label: `${level}% range`, value: `${fmtRange(e.rul_low, e.rul_high)} cycles` }] : []),
       { label: 'True RUL', value: `${e.true_rul} cycles` },
       { label: 'Error', value: fmtSigned(e.error, 1) },
       { label: 'Recorded cycles', value: e.n_cycles },
@@ -97,6 +98,8 @@ function EngineTable({ engines, dataset, onRowClick }) {
     });
   }, [engines, sort, scope]);
 
+  const hasRange = engines.some((e) => e.rul_low != null);
+  const csvKeys = COLUMNS.flatMap((c) => (c.key === 'predicted_rul' && hasRange ? [c.key, 'rul_low', 'rul_high'] : [c.key]));
   const pages = Math.max(1, Math.ceil(rows.length / perPage));
   const current = Math.min(page, pages - 1);
   const visible = rows.slice(current * perPage, (current + 1) * perPage);
@@ -115,7 +118,7 @@ function EngineTable({ engines, dataset, onRowClick }) {
             <button className={scope === 'alerts' ? 'active' : ''} onClick={() => { setScope('alerts'); setPage(0); }}>Alerts</button>
             <button className={scope === 'all' ? 'active' : ''} onClick={() => { setScope('all'); setPage(0); }}>All</button>
           </div>
-          <button className="btn" onClick={() => downloadText(`fleet_${dataset}.csv`, toCsv(rows, COLUMNS.map((c) => c.key)))}>
+          <button className="btn" onClick={() => downloadText(`fleet_${dataset}.csv`, toCsv(rows, csvKeys))}>
             ⤓ Export CSV
           </button>
         </div>
@@ -133,7 +136,10 @@ function EngineTable({ engines, dataset, onRowClick }) {
             <tr key={e.unit} onClick={() => onRowClick(e.unit)}>
               <td className="cell-mono cell-id">#{String(e.unit).padStart(3, '0')}</td>
               <td><StatusBadge status={e.status} /></td>
-              <td className="cell-mono">{e.predicted_rul} cycles</td>
+              <td className="cell-mono">
+                {e.predicted_rul} cycles
+                {e.rul_low != null && <span style={{ color: '#8B96AD', marginLeft: 8 }}>({fmtRange(e.rul_low, e.rul_high)})</span>}
+              </td>
               <td className="cell-mono" style={{ color: '#8B96AD' }}>{e.true_rul}</td>
               <td className={`cell-mono ${e.error > 0 ? 'cell-pos' : e.error < 0 ? 'cell-neg' : 'cell-zero'}`}>
                 {fmtSigned(e.error, 1)} {e.error < 0 ? '(early)' : e.error > 0 ? '(late)' : ''}
@@ -158,6 +164,7 @@ function EngineTable({ engines, dataset, onRowClick }) {
 function AccuracyCard({ metrics, onNavigate }) {
   if (!metrics) return null;
   const m = metrics.official;
+  const range = metrics.range;
   const items = [
     { label: 'Typical error (MAE)', value: `± ${m.mae.toFixed(1)}`, unit: 'cycles' },
     { label: 'RMSE', value: m.rmse.toFixed(1), unit: 'cycles' },
@@ -184,7 +191,9 @@ function AccuracyCard({ metrics, onNavigate }) {
         </div>
         <div className="note">
           Mean bias {fmtSigned(m.bias, 1)} cycles ({m.bias < 0 ? 'leans early, the safe side' : 'leans late'}).
-          Leave at least the typical error as margin when planning maintenance.
+          {range
+            ? ` Each engine also gets a ${Math.round(range.level * 100)}% range, which contained the true RUL for ${Math.round(range.coverage * 100)}% of these engines: plan maintenance from its low end.`
+            : ' Leave at least the typical error as margin when planning maintenance.'}
         </div>
       </div>
     </div>
@@ -227,7 +236,7 @@ export default function Dashboard({ onEngineClick, onNavigate }) {
       </div>
 
       <div style={{ marginBottom: 16 }}>
-        <FleetMap engines={engines} dataset={dataset} onEngineClick={onEngineClick} />
+        <FleetMap engines={engines} dataset={dataset} level={Math.round((metrics.data?.range?.level ?? 0.8) * 100)} onEngineClick={onEngineClick} />
       </div>
 
       <div className="grid grid-2" style={{ marginBottom: 16 }}>

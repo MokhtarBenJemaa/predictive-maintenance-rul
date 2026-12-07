@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from preprocessing import DATA_DIR, load_cmapss_data
-from inference import DEFAULT_MODEL_PATH, DEFAULT_SCALER_PATH, Predictor
+from inference import DEFAULT_SCALER_PATH, Predictor, load_deployed_predictor
 from metrics import rul_metrics
 from train import DEFAULT_CONFIG, load_config
 
@@ -42,21 +42,27 @@ def evaluate_predictor(predictor, dataset, rul_cap=125, data_dir=DATA_DIR):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Evaluate a checkpoint on the CMAPSS holdout test set.")
+    parser = argparse.ArgumentParser(description="Evaluate the deployed model (or one checkpoint) on the CMAPSS holdout test set.")
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--dataset", help="FD001..FD004 (default: data.dataset_name in config)")
-    parser.add_argument("--model", default=DEFAULT_MODEL_PATH)
-    parser.add_argument("--scaler", default=DEFAULT_SCALER_PATH)
+    parser.add_argument("--model", help="a single checkpoint (default: the deployed model, the ensemble when built)")
+    parser.add_argument("--scaler", default=DEFAULT_SCALER_PATH, help="scaler of --model")
     args = parser.parse_args()
 
     config = load_config(args.config)
     dataset = args.dataset or config["data"]["dataset_name"]
-    predictor = Predictor(args.model, args.scaler, config=config)
+    predictor = load_deployed_predictor(config) if args.model is None else Predictor(args.model, args.scaler, config=config)
     preds, official, capped = evaluate_predictor(predictor, dataset, config["data"]["rul_max_cap"])
+    if hasattr(predictor, "describe"):
+        d = predictor.describe()
+        name = f"ensemble: {d['networks']} networks x {d['network_weight']} + gradient boosting x {d['gradient_boosting_weight']}"
+    else:
+        name = f"checkpoint {args.model or 'models/best_model.pth'}"
 
     print("\n===============================")
     print(f"=== TEST SET RESULTS {dataset} ===")
     print("===============================")
+    print(f"Model:       {name}")
     print(f"Engines:     {official['n']}")
     print(f"NASA Score:  {official['nasa']:,.2f}")
     print(f"RMSE:        {official['rmse']:.3f}")
@@ -64,6 +70,11 @@ def main():
     print(f"Bias:        {official['bias']:+.2f} cycles (negative = predicts failure early)")
     print(f"Within +/-10: {official['within_10_pct']:.0f}% of engines")
     print(f"RMSE (true RUL capped at {config['data']['rul_max_cap']}, as in many papers): {capped['rmse']:.3f}")
+    if "rul_low" in preds:
+        truth = preds["true_rul"]
+        inside = ((truth >= preds["rul_low"]) & (truth <= preds["rul_high"])).mean()
+        print(f"{predictor.interval_level:.0%} range: true RUL inside for {inside:.0%} of engines "
+              f"({np.isinf(preds['rul_high']).mean():.0%} open-ended)")
     print("===============================\n")
 
 

@@ -1,7 +1,7 @@
 /* Predict: RUL from an engine's recent sensor history (POST /api/predict) */
 import { useState } from 'react';
 import { getJson, postJson, useApi } from '../api.js';
-import { downloadText, engineCycles, parseCycles, toCsv } from '../utils.js';
+import { downloadText, engineCycles, fmtRange, parseCycles, toCsv } from '../utils.js';
 import { FLOW_BLEED_SENSORS, SETTING_FIELDS, TEMP_PRESSURE_SENSORS } from '../fields.js';
 import { RulGauge } from './charts.jsx';
 import { ApiError, Loading } from './common.jsx';
@@ -17,6 +17,12 @@ const RECOMMENDATION = {
   warning: 'Plan an inspection before the predicted RUL runs out, keeping the typical error as margin.',
   healthy: 'No action needed yet. Keep monitoring.',
 };
+
+function recommendation(result, level) {
+  if (result.rul_low == null || result.status === 'healthy') return RECOMMENDATION[result.status];
+  if (result.status === 'critical') return `${RECOMMENDATION.critical} The ${level}% range goes down to ${result.rul_low} cycles.`;
+  return `Plan an inspection within ${result.rul_low} cycles, the low end of the ${level}% range: about 9 engines in 10 last at least that long.`;
+}
 
 function TelemetryField({ field, active, value, onChange }) {
   const invalid = active && value !== undefined && value !== '' && !Number.isFinite(Number(value));
@@ -88,8 +94,9 @@ function PlaceholderOutput({ nFeatures, seqLen }) {
   );
 }
 
-function PredictionOutput({ result, onReset }) {
+function PredictionOutput({ result, level, onReset }) {
   const meta = STATUS_META[result.status];
+  const hasRange = result.rul_low != null;
   return (
     <div className="output-result">
       <div className="op-banner" style={{ background: meta.soft, borderColor: meta.border, color: meta.tone }}>
@@ -109,12 +116,19 @@ function PredictionOutput({ result, onReset }) {
           <span className="op-rul-unit">cycles</span>
         </div>
         <div className="op-rul-foot">
-          typical error ± <span className="mono" style={{ color: '#93C5FD' }}>{result.typical_error}</span> cycles (mean absolute error on the test set)
+          {hasRange ? (
+            <>{level}% range <span className="mono" style={{ color: '#93C5FD' }}>{fmtRange(result.rul_low, result.rul_high)}</span> cycles
+              {result.rul_high == null ? ' (the engine still looks healthy: no upper end)' : ''}</>
+          ) : (
+            <>typical error ± <span className="mono" style={{ color: '#93C5FD' }}>{result.typical_error}</span> cycles (mean absolute error on the test set)</>
+          )}
         </div>
       </div>
 
       <div style={{ padding: '8px 4px 4px' }}>
-        <RulGauge predicted={result.rul} band={result.typical_error} max={150} />
+        <RulGauge predicted={result.rul} max={150}
+          low={hasRange ? result.rul_low : Math.max(0, Math.round(result.rul - result.typical_error))}
+          high={hasRange ? result.rul_high : Math.round(result.rul + result.typical_error)} />
       </div>
 
       {result.warning && <div className="note warn" style={{ margin: '0 20px 12px' }}>{result.warning}</div>}
@@ -122,7 +136,7 @@ function PredictionOutput({ result, onReset }) {
       <div className="op-section" style={{ paddingTop: 6 }}>
         <div className="op-section-title mono">// MAINTENANCE RECOMMENDATION</div>
         <div className="op-reco" style={{ borderColor: meta.border, background: meta.soft, color: meta.tone }}>
-          {RECOMMENDATION[result.status]}
+          {recommendation(result, level)}
         </div>
       </div>
 
@@ -148,6 +162,8 @@ export default function PredictPage() {
 
   const features = health.data.features;
   const seqLen = health.data.sequence_length;
+  const ensemble = health.data.ensemble;
+  const level = Math.round((ensemble?.range_level ?? 0.8) * 100);
   const parsed = mode === 'history' && text.trim() ? parseCycles(text, features) : null;
   const filled = features.filter((f) => values[f] !== undefined && values[f] !== '' && Number.isFinite(Number(values[f]))).length;
   const canSubmit = !busy && (mode === 'history' ? Boolean(parsed?.cycles) : filled === features.length);
@@ -283,11 +299,14 @@ export default function PredictPage() {
           <div className="card-head">
             <div>
               <h3 className="card-title">Prediction</h3>
-              <div className="card-sub">{health.data.model.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'} · last {seqLen} cycles</div>
+              <div className="card-sub">
+                {ensemble ? `${ensemble.networks} × ` : ''}{health.data.model.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'}
+                {ensemble ? ' + gradient boosting' : ''} · last {seqLen} cycles
+              </div>
             </div>
           </div>
           {error && <div style={{ padding: 20 }}><ApiError message={error} /></div>}
-          {!error && result && <PredictionOutput result={result} onReset={reset} />}
+          {!error && result && <PredictionOutput result={result} level={level} onReset={reset} />}
           {!error && !result && <PlaceholderOutput nFeatures={features.length} seqLen={seqLen} />}
         </div>
       </div>

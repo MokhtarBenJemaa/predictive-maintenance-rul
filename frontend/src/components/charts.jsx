@@ -52,7 +52,9 @@ export function Legend({ items }) {
         <div key={it.label} className="legend-item">
           <span className="legend-swatch" style={it.kind === 'line'
             ? { background: it.color, height: 2, width: 14, borderRadius: 1 }
-            : { background: it.color }} />
+            : it.kind === 'dashed'
+              ? { background: 'none', borderTop: `2px dashed ${it.color}`, height: 0, width: 14, borderRadius: 0 }
+              : { background: it.color }} />
           {it.label}
         </div>
       ))}
@@ -97,9 +99,11 @@ function ChartFrame({ width, height, padding, children, yTicks = [], xTicks = []
 /**
  * series: [{ label, color, data: number[], raw?: number[], unit? }]
  * x: x values (same length as data). shade: { from, to, label } (indices). refLines: [{ y, label, color }]
+ * band: { label, color, low: number[], high: (number|null)[] } range. Closed stretches are shaded; where high is
+ *   null (no upper end) only the low end is drawn, dashed, so an open range never paints the whole chart.
  */
 export function LineChart({
-  series, x, width = 520, height = 240, xLabel, yLabel, yMax, yMin = 0, shade, refLines = [],
+  series, x, width = 520, height = 240, xLabel, yLabel, yMax, yMin = 0, shade, refLines = [], band,
   fill = false, directLabels = false, formatY = (v) => v.toFixed(1), ariaLabel,
 }) {
   const [hover, setHover] = useState(null);
@@ -107,7 +111,14 @@ export function LineChart({
   const len = series[0]?.data.length ?? 0;
   const xs = x ?? Array.from({ length: len }, (_, i) => i + 1);
   const padding = { t: 16, r: directLabels ? 96 : 20, b: 36, l: 48 };
-  const allY = series.flatMap((s) => s.data).filter(Number.isFinite);
+  const allY = [...series.flatMap((s) => s.data), ...(band ? band.high : [])].filter(Number.isFinite);
+  // consecutive stretches of closed (shaded) and open-ended (dashed low end) range
+  const bandRuns = [];
+  band?.high.forEach((h, i) => {
+    const last = bandRuns[bandRuns.length - 1];
+    if (last && last.open === (h == null)) last.idx.push(i);
+    else bandRuns.push({ open: h == null, idx: [i] });
+  });
   const auto = niceAxis(Math.max(...allY, yMin + 1) - yMin, 5);
   const top = yMax ?? yMin + auto.top;
   const range = top - yMin || 1;
@@ -128,11 +139,18 @@ export function LineChart({
     x: clientX,
     y: clientY,
     title: `${xLabel || 'x'} ${xs[idx]}`,
-    rows: series.map((s) => ({
-      label: s.label,
-      color: s.color,
-      value: s.raw ? `${s.raw[idx]}${s.unit ? ` ${s.unit}` : ''}` : formatY(s.data[idx]),
-    })),
+    rows: [
+      ...series.map((s) => ({
+        label: s.label,
+        color: s.color,
+        value: s.raw ? `${s.raw[idx]}${s.unit ? ` ${s.unit}` : ''}` : formatY(s.data[idx]),
+      })),
+      ...(band ? [{
+        label: band.label,
+        color: band.color,
+        value: band.high[idx] == null ? `≥ ${band.low[idx]}` : `${band.low[idx]}–${band.high[idx]}`,
+      }] : []),
+    ],
   });
   const positionOf = (idx, rect) => ({
     clientX: rect.left + ((padding.l + xAt(idx)) / width) * rect.width,
@@ -189,6 +207,16 @@ export function LineChart({
                 <text x={4} y={yAt(r.y) - 4} fill={TICK_COLOR} fontSize="9.5">{r.label}</text>
               </g>
             ))}
+            {bandRuns.map(({ open, idx }) => {
+              const line = (vals) => idx.map((i, k) => `${k ? 'L' : 'M'} ${xAt(i).toFixed(2)} ${yAt(vals[i]).toFixed(2)}`);
+              return open ? (
+                <path key={idx[0]} d={line(band.low).join(' ')} fill="none" stroke={band.color} strokeOpacity="0.75"
+                  strokeWidth="1.5" strokeDasharray="4 3" />
+              ) : (
+                <path key={idx[0]} d={`${line(band.high).join(' ')} ${line(band.low).reverse().join(' ').replace(/^M/, 'L')} Z`}
+                  fill={band.color} fillOpacity="0.16" stroke={band.color} strokeOpacity={idx.length === 1 ? 0.4 : 0} />
+              );
+            })}
             {series.map((s) => {
               const path = s.data.map((v, i) => `${i === 0 ? 'M' : 'L'} ${xAt(i).toFixed(2)} ${yAt(v).toFixed(2)}`).join(' ');
               return (
@@ -359,7 +387,8 @@ export function ErrorHistogram({ data, width = 520, height = 280, ariaLabel }) {
 // =========================
 //  RUL GAUGE (status bands, predicted marker, optional true marker and typical-error band)
 // =========================
-export function RulGauge({ predicted, trueVal, band, max = 150 }) {
+/** low/high: the predicted range (high null = no upper end, drawn to the end of the scale). */
+export function RulGauge({ predicted, trueVal, low, high, max = 150 }) {
   const gradId = useId().replace(/:/g, '');
   const W = 600, H = 116, padX = 28;
   const innerW = W - padX * 2;
@@ -381,8 +410,8 @@ export function RulGauge({ predicted, trueVal, band, max = 150 }) {
         </linearGradient>
       </defs>
       <rect x={padX} y={trackY - 6} width={innerW} height={12} rx="6" fill={`url(#${gradId})`} opacity="0.8" />
-      {band > 0 && (
-        <rect x={xAt(predicted - band)} y={trackY - 11} width={xAt(predicted + band) - xAt(predicted - band)} height={22} rx="4"
+      {low != null && (
+        <rect x={xAt(low)} y={trackY - 11} width={Math.max(2, xAt(high ?? max) - xAt(low))} height={22} rx="4"
           fill="rgba(59,130,246,0.18)" stroke={PREDICTED_COLOR} strokeOpacity="0.6" strokeDasharray="3 3" />
       )}
       {ticks.map((t) => (
@@ -401,7 +430,7 @@ export function RulGauge({ predicted, trueVal, band, max = 150 }) {
       <g transform={`translate(${xAt(predicted)}, ${trackY})`}>
         <polygon points="0,8 -7,20 7,20" fill={PREDICTED_COLOR} stroke={SURFACE} strokeWidth="1.5" />
         <text x="0" y="33" fill={LABEL_COLOR} fontSize="10.5" textAnchor="middle" fontFamily={MONO}>
-          PRED {predicted}{band > 0 ? ` ± ${band}` : ''}
+          PRED {predicted}{low != null ? ` (${high == null ? `≥ ${low}` : `${low}–${high}`})` : ''}
         </text>
       </g>
     </svg>

@@ -1,6 +1,6 @@
 /* Engine Detail: one holdout test engine (GET /api/engines/<unit>) */
 import { useApi } from '../api.js';
-import { fmtSigned } from '../utils.js';
+import { fmtRange, fmtSigned, inRange } from '../utils.js';
 import { DATASET_FACTS, FIELD_BY_ID, PREDICTED_COLOR, SERIES_COLORS, TRUE_COLOR } from '../fields.js';
 import { Legend, LineChart, RulGauge } from './charts.jsx';
 import { ApiError, Loading, StatusBadge } from './common.jsx';
@@ -20,8 +20,12 @@ function DetailKpi({ label, value, unit, foot, color }) {
   );
 }
 
-function Recommendation({ status, typicalError }) {
-  const text = {
+function Recommendation({ status, typicalError, low, level }) {
+  const text = low != null ? {
+    critical: `Fewer than 30 cycles predicted, and the ${level}% range goes down to ${low}. Plan engine removal or overhaul now.`,
+    warning: `Plan an inspection within ${low} cycles, the low end of the ${level}% range: about 9 engines in 10 last at least that long.`,
+    healthy: 'No action needed yet. Keep monitoring: predictions become more precise as the engine approaches end of life.',
+  }[status] : {
     critical: `Fewer than 30 cycles predicted. Plan engine removal or overhaul now: with a typical error of ±${typicalError} cycles, the real margin may be smaller.`,
     warning: `Plan an inspection before the predicted RUL runs out, keeping at least ±${typicalError} cycles of margin for model error.`,
     healthy: 'No action needed yet. Keep monitoring: predictions become more precise as the engine approaches end of life.',
@@ -100,13 +104,21 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
   const dataset = health.data?.dataset;
   const facts = DATASET_FACTS[dataset] || {};
   const late = e.error > 0;
+  const hasRange = e.rul_low != null;
+  const level = Math.round((health.data?.ensemble?.range_level ?? 0.8) * 100);
+  const range = fmtRange(e.rul_low, e.rul_high);
   const trajectory = {
     x: e.trajectory.map((t) => t.cycle),
     series: [
       { label: 'Predicted RUL', color: PREDICTED_COLOR, data: e.trajectory.map((t) => t.predicted_rul) },
       { label: 'True RUL', color: TRUE_COLOR, data: e.trajectory.map((t) => t.true_rul) },
     ],
+    band: hasRange ? {
+      label: `${level}% range`, color: PREDICTED_COLOR,
+      low: e.trajectory.map((t) => t.rul_low), high: e.trajectory.map((t) => t.rul_high),
+    } : undefined,
   };
+  const ensemble = health.data?.ensemble;
   const sensorSeries = TREND_SENSORS.map((id, i) => ({
     label: shortLabel(id),
     color: SERIES_COLORS[i],
@@ -123,13 +135,17 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
 
       <div className="grid grid-3" style={{ marginBottom: 16 }}>
         <DetailKpi label="Predicted RUL" value={e.predicted_rul} unit="cycles" color={PREDICTED_COLOR}
-          foot={<span style={{ color: 'var(--text-dim)' }}>typical error ± {e.typical_error} cycles</span>} />
+          foot={<span style={{ color: 'var(--text-dim)' }}>
+            {hasRange ? `${level}% range: ${range} cycles` : `typical error ± ${e.typical_error} cycles`}
+          </span>} />
         <DetailKpi label="True RUL (official answer)" value={e.true_rul} unit="cycles" color={TRUE_COLOR}
           foot={<span style={{ color: 'var(--text-dim)' }}>from the NASA test set answer key</span>} />
         <DetailKpi label="Prediction error" value={fmtSigned(e.error, 1)} unit="cycles"
           foot={<span style={{ color: late ? '#FCA5A5' : '#6EE7B7' }}>
             {e.error === 0 ? 'exact' : late ? '● predicted too late (risky side)' : '● predicted early (safe side)'}
-            {Math.abs(e.error) <= e.typical_error ? ' · within typical error' : ' · larger than typical'}
+            {hasRange
+              ? (inRange(e.true_rul, e.rul_low, e.rul_high) ? ' · truth inside the range' : ' · truth outside the range')
+              : (Math.abs(e.error) <= e.typical_error ? ' · within typical error' : ' · larger than typical')}
           </span>} />
       </div>
 
@@ -147,12 +163,19 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
             <div className="card-sub">
               Prediction after each recorded cycle vs the true remaining life. Training capped RUL at 125, so early in
               life the model reports about 125 ("healthy") rather than the true, larger number.
+              {hasRange && ` Shaded: the ${level}% range. Dashed: its low end where the range has no upper end (the engine still looks healthy).`}
             </div>
           </div>
-          <Legend items={trajectory.series.map((s) => ({ label: s.label, color: s.color, kind: 'line' }))} />
+          <Legend items={[
+            ...trajectory.series.map((s) => ({ label: s.label, color: s.color, kind: 'line' })),
+            ...(hasRange ? [
+              { label: trajectory.band.label, color: 'rgba(59,130,246,0.35)' },
+              { label: 'range low end', color: PREDICTED_COLOR, kind: 'dashed' },
+            ] : []),
+          ]} />
         </div>
         <div className="card-body">
-          <LineChart series={trajectory.series} x={trajectory.x} width={1240} height={300} directLabels
+          <LineChart series={trajectory.series} x={trajectory.x} band={trajectory.band} width={1240} height={300} directLabels
             xLabel="Cycle" yLabel="Remaining cycles" ariaLabel="Predicted and true RUL over the engine's history"
             refLines={[{ y: 30, label: 'critical < 30', color: '#EF4444' }, { y: 60, label: 'warning < 60', color: '#F59E0B' }]} />
         </div>
@@ -181,11 +204,15 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
           <div className="card-head">
             <div>
               <h3 className="card-title">Predicted vs True</h3>
-              <div className="card-sub">Shaded band: typical model error (± {e.typical_error} cycles)</div>
+              <div className="card-sub">
+                {hasRange ? `Shaded band: the ${level}% range (${range} cycles)` : `Shaded band: typical model error (± ${e.typical_error} cycles)`}
+              </div>
             </div>
           </div>
           <div className="card-body">
-            <RulGauge predicted={e.predicted_rul} trueVal={e.true_rul} band={e.typical_error} max={150} />
+            <RulGauge predicted={e.predicted_rul} trueVal={e.true_rul} max={150}
+              low={hasRange ? e.rul_low : Math.max(0, Math.round(e.predicted_rul - e.typical_error))}
+              high={hasRange ? e.rul_high : Math.round(e.predicted_rul + e.typical_error)} />
           </div>
         </div>
         <div className="card">
@@ -206,15 +233,16 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
               <div className="pipeline mono">
                 <div>→ input: {spec.input_size} channels × last {seqLen} cycles</div>
                 <div>→ normalize: min-max, fitted on training engines only</div>
-                <div>→ model: {spec.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'} · hidden {spec.hidden_size} · {spec.num_layers} layers · {health.data.n_parameters.toLocaleString('en-US')} parameters</div>
-                <div>→ output: <span style={{ color: '#93C5FD' }}>RUL = {e.predicted_rul} cycles</span></div>
+                <div>→ model: {ensemble ? `${ensemble.networks} × ` : ''}{spec.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'} · hidden {spec.hidden_size} · {spec.num_layers} layers · {health.data.n_parameters.toLocaleString('en-US')} parameters</div>
+                {ensemble && <div>→ blend: {ensemble.network_weight} × networks + {ensemble.gradient_boosting_weight} × gradient boosting</div>}
+                <div>→ output: <span style={{ color: '#93C5FD' }}>RUL = {e.predicted_rul} cycles{hasRange ? ` (${level}% range ${range})` : ''}</span></div>
               </div>
             )}
           </div>
         </div>
       </div>
 
-      <Recommendation status={e.status} typicalError={e.typical_error} />
+      <Recommendation status={e.status} typicalError={e.typical_error} low={e.rul_low} level={level} />
     </div>
   );
 }

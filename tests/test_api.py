@@ -4,6 +4,7 @@ import pytest
 
 import api
 from evaluate import load_test_set
+from inference import DEFAULT_MODEL_PATH
 
 
 @pytest.fixture(scope="module")
@@ -92,3 +93,24 @@ def test_fleet_engine_and_metrics_agree(client):
 
 def test_unknown_engine_is_404(client):
     assert client.get("/api/engines/999").status_code == 404
+
+
+def test_the_ensemble_serves_a_range_everywhere(client, history):
+    health = client.get("/api/health").get_json()
+    assert health["ensemble"]["networks"] >= 2
+    for e in client.get("/api/fleet").get_json()["engines"]:
+        assert 0 <= e["rul_low"] <= e["predicted_rul"]
+        assert e["rul_high"] is None or e["rul_high"] >= e["predicted_rul"]
+    detail = client.get("/api/engines/31").get_json()
+    assert all("rul_low" in t and "rul_high" in t for t in detail["trajectory"])
+    body = client.post("/api/predict", json={"cycles": history[0]}).get_json()
+    assert body["rul_low"] <= body["rul"]
+    rng = client.get("/api/metrics").get_json()["range"]
+    assert rng["level"] == 0.8 and 0.65 <= rng["coverage"] <= 0.95
+
+
+def test_a_single_checkpoint_serves_no_range():
+    single = api.create_app(model_path=DEFAULT_MODEL_PATH).test_client()
+    assert single.get("/api/health").get_json()["ensemble"] is None
+    assert "rul_low" not in single.get("/api/fleet").get_json()["engines"][0]
+    assert single.get("/api/metrics").get_json()["range"] is None

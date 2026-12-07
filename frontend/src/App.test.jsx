@@ -35,13 +35,49 @@ const METRICS = {
   ],
   selected_config: 'cnn_lstm_w40_h64',
 };
+// The deployed ensemble (src/ensemble.py): same endpoints plus an 80% RUL range (rul_high null = open-ended)
+const RANGES = { 1: { rul_low: 100, rul_high: null }, 2: { rul_low: 30, rul_high: 60 }, 3: { rul_low: 11, rul_high: 17 } };
+const ENS = {
+  health: {
+    ...HEALTH,
+    model: { model_type: 'lstm', input_size: 3, hidden_size: 64, num_layers: 2, dropout: 0.2, output_offset: 83.08, output_scale: 41.91 },
+    n_parameters: 272965,
+    ensemble: { networks: 5, seeds: [42, 43, 44, 45, 46], network_weight: 0.6, gradient_boosting_weight: 0.4, range_level: 0.8 },
+  },
+  engines: ENGINES.map((e) => ({ ...e, ...RANGES[e.unit] })),
+};
+ENS.fleet = { ...FLEET, engines: ENS.engines };
+const brief = (rmse, nasa) => ({ rmse, mae: 10, nasa, bias: -2, within_10_pct: 60 });
+ENS.metrics = {
+  ...METRICS,
+  benchmark: [{ ...METRICS.benchmark[0], config: 'lstm_w40_h64' }, METRICS.benchmark[1]],
+  selected_config: 'lstm_w40_h64',
+  range: { level: 0.8, coverage: 0.81, open_ended_pct: 38, mean_width_closed: 24.6 },
+  ensemble: {
+    nn_weight: 0.6,
+    validation: {
+      single_network: { val_nasa_mean: 1.85, val_rmse: 12.1 }, network_average: { val_nasa_mean: 1.79, val_rmse: 11.8 },
+      gradient_boosting: { val_nasa_mean: 2.12, val_rmse: 11.9 }, ensemble: { val_nasa_mean: 1.71, val_rmse: 11.4 },
+    },
+    test: Object.fromEntries(['FD001', 'FD003'].map((ds) => [ds, {
+      single_network: brief(14.8, 340), network_average: brief(14.1, 310), gradient_boosting: brief(13.6, 333), ensemble: brief(13.5, 287.6),
+    }])),
+  },
+};
+
+let ensemble = false; // which API the fetch mock imitates
+const api = () => (ensemble ? ENS : { health: HEALTH, fleet: FLEET, metrics: METRICS, engines: ENGINES });
+
 const engineDetail = (unit) => {
-  const e = ENGINES.find((x) => x.unit === unit);
+  const e = api().engines.find((x) => x.unit === unit);
   const n = 5;
   return {
     ...e,
     cycles: [1, 2, 3, 4, 5],
-    trajectory: Array.from({ length: n }, (_, i) => ({ cycle: i + 1, predicted_rul: 120 - i, true_rul: e.true_rul + (n - 1 - i) })),
+    trajectory: Array.from({ length: n }, (_, i) => ({
+      cycle: i + 1, predicted_rul: 120 - i, true_rul: e.true_rul + (n - 1 - i),
+      ...(ensemble ? { rul_low: 108 - i, rul_high: null } : {}),
+    })),
     sensors: { setting_1: [0, 0, 0, 0, 0], sensor_2: [642, 642.2, 642.4, 642.6, 643], sensor_11: [47.2, 47.3, 47.5, 47.6, 47.9], sensor_4: [1400, 1401, 1402, 1404, 1405], sensor_12: [522, 521.8, 521.5, 521.4, 521] },
   };
 };
@@ -57,14 +93,15 @@ beforeEach(() => {
   window.scrollTo = vi.fn();
   fetchMock = vi.fn((url, options = {}) => {
     const path = url.replace(/^\/api/, '');
-    if (path === '/health') return respond(HEALTH);
-    if (path === '/fleet') return respond(FLEET);
-    if (path === '/metrics') return respond(METRICS);
+    if (path === '/health') return respond(api().health);
+    if (path === '/fleet') return respond(api().fleet);
+    if (path === '/metrics') return respond(api().metrics);
     const m = /^\/engines\/(\d+)$/.exec(path);
     if (m) return ENGINES.some((e) => e.unit === Number(m[1])) ? respond(engineDetail(Number(m[1]))) : respond({ error: 'Unknown engine' }, 404);
     if (path === '/predict' && options.method === 'POST') {
       const { cycles } = JSON.parse(options.body);
       return respond({ rul: 42, rul_raw: 41.8, status: 'warning', cycles_received: cycles.length, cycles_used: Math.min(cycles.length, 40), typical_error: 10.2,
+        ...(ensemble ? { rul_low: 29, rul_high: 55 } : {}),
         warning: cycles.length < 40 ? `Only ${cycles.length} cycle(s) given` : undefined });
     }
     return respond({ error: 'not found' }, 404);
@@ -75,6 +112,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  ensemble = false;
 });
 
 describe('App', () => {
@@ -153,5 +191,60 @@ describe('App', () => {
     render(<App />);
     expect(await screen.findByText(/python app\/api.py/)).toBeTruthy();
     expect(await screen.findByText('API offline')).toBeTruthy();
+  });
+});
+
+describe('App with the deployed ensemble', () => {
+  beforeEach(() => { ensemble = true; });
+
+  it('shows each engine\'s range in the fleet table and its coverage', async () => {
+    render(<App />);
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('(30–60)')).toBeTruthy();
+    expect(within(table).getByText('(11–17)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(within(table).getByText('(≥ 100)')).toBeTruthy(); // open-ended range of a healthy engine
+    expect(await screen.findByText(/contained the true RUL for 81% of these engines/)).toBeTruthy();
+  });
+
+  it('plans maintenance from the low end of the range on the engine page', async () => {
+    window.location.hash = '#/engine/2';
+    render(<App />);
+    expect(await screen.findByText('80% range: 30–60 cycles')).toBeTruthy();
+    expect(screen.getByText(/truth inside the range/)).toBeTruthy();
+    expect(screen.getByText(/Plan an inspection within 30 cycles/)).toBeTruthy();
+    expect(screen.getByText(/5 × LSTM/)).toBeTruthy();
+  });
+
+  it('flags a true RUL outside the range', async () => {
+    window.location.hash = '#/engine/3';
+    render(<App />);
+    expect(await screen.findByText(/truth outside the range/)).toBeTruthy();
+  });
+
+  it('compares the ensemble with its parts on the reports page', async () => {
+    window.location.hash = '#/reports';
+    render(<App />);
+    expect(await screen.findByText('80% Range Coverage')).toBeTruthy();
+    expect(screen.getByText('81%')).toBeTruthy();
+    expect(screen.getByText('ensemble networks')).toBeTruthy();
+    expect(screen.getByText('What the Ensemble Adds')).toBeTruthy();
+    expect(screen.getByText('Ensemble (deployed)')).toBeTruthy();
+    expect(screen.getAllByText('288')).toHaveLength(2); // ensemble NASA score on FD001 and FD003
+    expect(await screen.findByText('Average × 5')).toBeTruthy();
+    expect(screen.getByText('0.6 × networks + 0.4 × boosting')).toBeTruthy();
+  });
+
+  it('returns the range with a prediction', async () => {
+    window.location.hash = '#/predict';
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText(/example: test engine/), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: /Load example/ }));
+    const textarea = screen.getByLabelText('Cycle history CSV');
+    await vi.waitFor(() => expect(textarea.value.split('\n')).toHaveLength(6));
+    fireEvent.click(screen.getByRole('button', { name: /Predict RUL/ }));
+    expect(await screen.findByText('29–55')).toBeTruthy();
+    expect(screen.getByText(/Plan an inspection within 29 cycles/)).toBeTruthy();
+    expect(screen.getByText(/5 × LSTM/)).toBeTruthy();
   });
 });

@@ -19,7 +19,7 @@ function MetricCard({ label, value, unit, foot }) {
 
 const pm = (mean, std, digits = 2) => (mean == null ? '—' : std == null ? mean.toFixed(digits) : `${mean.toFixed(digits)} ± ${std.toFixed(digits)}`);
 
-function BenchmarkTable({ rows, selected }) {
+function BenchmarkTable({ rows, selected, ensemble }) {
   if (!rows.length) {
     return (
       <div className="card card-pad">
@@ -34,8 +34,8 @@ function BenchmarkTable({ rows, selected }) {
         <div>
           <h3 className="card-title">Benchmark: Configurations and Baselines</h3>
           <div className="card-sub">
-            Mean ± standard deviation over training seeds, same protocol for every row. The deployed model was chosen on
-            validation only (sorted top to bottom); test columns are for reporting.
+            Mean ± standard deviation over training seeds, same protocol for every row. The deployed {ensemble ? 'network design' : 'model'} was
+            chosen on validation only (sorted top to bottom); test columns are for reporting.
           </div>
         </div>
       </div>
@@ -59,7 +59,7 @@ function BenchmarkTable({ rows, selected }) {
               <tr key={r.config} style={ours ? { background: 'rgba(59,130,246,0.06)' } : {}}>
                 <td>
                   <span style={{ fontWeight: ours ? 600 : 400 }}>{configLabel(r.config)}</span>
-                  {ours && <span className="badge healthy" style={{ marginLeft: 8 }}>deployed</span>}
+                  {ours && <span className="badge healthy" style={{ marginLeft: 8 }}>{ensemble ? 'ensemble networks' : 'deployed'}</span>}
                 </td>
                 <td className="cell-mono">{r.seeds}</td>
                 <td className="cell-mono">{pm(r.val_nasa_mean, r.val_nasa_mean_std, 3)}</td>
@@ -77,9 +77,67 @@ function BenchmarkTable({ rows, selected }) {
   );
 }
 
+const ENSEMBLE_ROWS = [
+  { key: 'single_network', label: 'One network' },
+  { key: 'network_average', label: 'Average of the networks' },
+  { key: 'gradient_boosting', label: 'Gradient boosting' },
+  { key: 'ensemble', label: 'Ensemble (deployed)' },
+];
+
+function EnsembleTable({ report, networks }) {
+  const n = (v, d) => (v == null ? '—' : v.toFixed(d));
+  const w = report.nn_weight;
+  return (
+    <div className="card">
+      <div className="card-head">
+        <div>
+          <h3 className="card-title">What the Ensemble Adds</h3>
+          <div className="card-sub">
+            {networks} networks trained with different seeds on the same engine split, averaged, then blended with gradient
+            boosting ({w} × networks + {Math.round((1 - w) * 10) / 10} × boosting; weight chosen on validation NASA score).
+          </div>
+        </div>
+      </div>
+      <table className="table">
+        <thead>
+          <tr>
+            <th style={{ width: '28%' }}>Model</th>
+            <th>Val NASA / sample</th>
+            <th>Val RMSE</th>
+            <th>FD001 RMSE</th>
+            <th>FD001 NASA</th>
+            <th>FD003 RMSE</th>
+            <th>FD003 NASA</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ENSEMBLE_ROWS.map(({ key, label }) => {
+            const ours = key === 'ensemble';
+            const v = report.validation[key] ?? {};
+            const t1 = report.test.FD001?.[key] ?? {};
+            const t3 = report.test.FD003?.[key] ?? {};
+            return (
+              <tr key={key} style={ours ? { background: 'rgba(59,130,246,0.06)' } : {}}>
+                <td style={{ fontWeight: ours ? 600 : 400 }}>{label}</td>
+                <td className="cell-mono">{n(v.val_nasa_mean, 3)}</td>
+                <td className="cell-mono">{n(v.val_rmse, 2)}</td>
+                <td className="cell-mono">{n(t1.rmse, 2)}</td>
+                <td className="cell-mono">{n(t1.nasa, 0)}</td>
+                <td className="cell-mono">{n(t3.rmse, 2)}</td>
+                <td className="cell-mono">{n(t3.nasa, 0)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function Architecture({ health }) {
   if (!health) return null;
   const s = health.model;
+  const ens = health.ensemble;
   // the network works in standardized units; the spec maps them back to cycles
   const output = s.output_scale
     ? { name: 'RUL', param: `${s.output_offset.toFixed(1)} + ${s.output_scale.toFixed(1)} × output` }
@@ -99,13 +157,23 @@ function Architecture({ health }) {
       { name: 'Dense', param: `${s.hidden_size} → 1` },
       output,
     ];
+  if (ens) {
+    blocks.push(
+      { name: `Average × ${ens.networks}`, param: 'networks, different seeds' },
+      { name: 'Blend', param: `${ens.network_weight} × networks + ${ens.gradient_boosting_weight} × boosting`, highlight: true },
+      { name: 'Output', param: `RUL + ${Math.round(ens.range_level * 100)}% range` },
+    );
+  }
   return (
     <div className="card">
       <div className="card-head">
         <div>
           <h3 className="card-title">Deployed Architecture</h3>
           <div className="card-sub">
-            {health.n_parameters.toLocaleString('en-US')} parameters · trained on {health.training_datasets.join(' + ')} · checkpoint epoch {health.checkpoint.epoch ?? '—'}, seed {health.checkpoint.seed ?? '—'}
+            {health.n_parameters.toLocaleString('en-US')} parameters · trained on {health.training_datasets.join(' + ')} ·{' '}
+            {ens
+              ? `${ens.networks} networks (seeds ${ens.seeds?.join(', ') ?? '—'}) + gradient boosting on window summaries`
+              : `checkpoint epoch ${health.checkpoint.epoch ?? '—'}, seed ${health.checkpoint.seed ?? '—'}`}
           </div>
         </div>
       </div>
@@ -125,6 +193,10 @@ function Architecture({ health }) {
           <span className="mono" style={{ color: '#93C5FD' }}>Loss:</span> NASA score (late predictions penalized exponentially more than early ones) ·{' '}
           <span className="mono" style={{ color: '#93C5FD' }}>Labels:</span> RUL capped at 125 ·{' '}
           <span className="mono" style={{ color: '#93C5FD' }}>Split:</span> 80/20 by engine
+          {ens && <>
+            {' · '}<span className="mono" style={{ color: '#93C5FD' }}>Range:</span> per band of predicted RUL, the 10th–90th
+            percentile of validation errors against the true (uncapped) remaining life; open-ended at 100+ cycles
+          </>}
         </div>
       </div>
     </div>
@@ -137,7 +209,8 @@ export default function Reports() {
   if (metrics.loading) return <Loading label="Loading evaluation…" />;
   if (metrics.error) return <ApiError message={metrics.error} />;
 
-  const { official: m, capped, rul_cap: cap, dataset } = metrics.data;
+  const { official: m, capped, rul_cap: cap, dataset, range } = metrics.data;
+  const ens = health.data?.ensemble;
   const points = metrics.data.scatter.map((p) => ({ id: p.unit, x: p.true_rul, y: p.predicted_rul }));
 
   return (
@@ -150,14 +223,24 @@ export default function Reports() {
         </div>
       </div>
 
-      <div className="grid grid-3" style={{ marginBottom: 16 }}>
+      <div className={`grid ${range ? 'grid-4' : 'grid-3'}`} style={{ marginBottom: 16 }}>
         <MetricCard label="NASA Score" value={m.nasa.toFixed(0)} foot="sum over engines · lower is better" />
         <MetricCard label="RMSE" value={m.rmse.toFixed(2)} unit="cycles" foot={`${capped.rmse.toFixed(2)} with true RUL capped at ${cap} (common in papers)`} />
         <MetricCard label="MAE" value={m.mae.toFixed(2)} unit="cycles" foot={`bias ${fmtSigned(m.bias, 2)} · ${m.within_10_pct.toFixed(0)}% within ±10 cycles`} />
+        {range && (
+          <MetricCard label={`${Math.round(range.level * 100)}% Range Coverage`} value={`${Math.round(range.coverage * 100)}%`} unit="of engines"
+            foot={`true RUL inside the range · ${range.open_ended_pct.toFixed(0)}% open-ended${range.mean_width_closed != null ? `, others ${range.mean_width_closed.toFixed(0)} cycles wide on average` : ''}`} />
+        )}
       </div>
 
+      {metrics.data.ensemble && ens && (
+        <div style={{ marginBottom: 16 }}>
+          <EnsembleTable report={metrics.data.ensemble} networks={ens.networks} />
+        </div>
+      )}
+
       <div style={{ marginBottom: 16 }}>
-        <BenchmarkTable rows={metrics.data.benchmark} selected={metrics.data.selected_config} />
+        <BenchmarkTable rows={metrics.data.benchmark} selected={metrics.data.selected_config} ensemble={Boolean(ens)} />
       </div>
 
       <div className="grid grid-2" style={{ marginBottom: 16 }}>

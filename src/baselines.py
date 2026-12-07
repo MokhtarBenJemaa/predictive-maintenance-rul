@@ -12,20 +12,13 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 from preprocessing import load_and_combine_datasets, add_rul, normalize_features, create_sequences
-from inference import ROOT, build_window
+from inference import ROOT, build_window, window_summary
 from metrics import rul_metrics
 from train import load_config, split_by_unit, make_test_like_windows
 from evaluate import load_test_set
 
 RESULTS_DIR = os.path.join(ROOT, "results")
 SEEDS = [42, 43, 44]
-
-
-def window_summary(X):
-    """Per-sensor last value, mean and least-squares slope over the window: (N, T, F) -> (N, 3F)."""
-    t = np.arange(X.shape[1]) - (X.shape[1] - 1) / 2
-    slope = (X * t[None, :, None]).sum(axis=1) / (t ** 2).sum()
-    return np.concatenate([X[:, -1, :], X.mean(axis=1), slope], axis=1)
 
 
 def test_windows(scaler, features, seq_len, dataset):
