@@ -80,6 +80,10 @@ function BenchmarkTable({ rows, selected }) {
 function Architecture({ health }) {
   if (!health) return null;
   const s = health.model;
+  // the network works in standardized units; the spec maps them back to cycles
+  const output = s.output_scale
+    ? { name: 'RUL', param: `${s.output_offset.toFixed(1)} + ${s.output_scale.toFixed(1)} × output` }
+    : { name: 'RUL', param: 'cycles' };
   const blocks = s.model_type === 'cnn_lstm'
     ? [
       { name: 'Input', param: `${s.input_size} channels × ${health.sequence_length} cycles` },
@@ -87,13 +91,13 @@ function Architecture({ health }) {
       { name: 'MaxPool', param: `÷2 → ${Math.floor(health.sequence_length / 2)} steps` },
       { name: 'BiLSTM', param: `${s.num_layers} layers · ${s.hidden_size} per direction`, highlight: true },
       { name: 'Dense', param: `${s.hidden_size * 2} → 32 → 1` },
-      { name: 'RUL', param: 'cycles' },
+      output,
     ]
     : [
       { name: 'Input', param: `${s.input_size} channels × ${health.sequence_length} cycles` },
       { name: 'LSTM', param: `${s.num_layers} layers · ${s.hidden_size} hidden`, highlight: true },
       { name: 'Dense', param: `${s.hidden_size} → 1` },
-      { name: 'RUL', param: 'cycles' },
+      output,
     ];
   return (
     <div className="card">

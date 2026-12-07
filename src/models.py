@@ -2,15 +2,18 @@ import torch
 import torch.nn as nn
 
 class LSTMModel(nn.Module):
-    def __init__(self, input_size, hidden_size, num_layers=2):
+    def __init__(self, input_size, hidden_size, num_layers=2, output_offset=0.0, output_scale=1.0):
         super(LSTMModel, self).__init__()
         self.lstm = nn.LSTM(input_size, hidden_size, num_layers, batch_first=True)
         self.fc = nn.Linear(hidden_size, 1)
+        # Plain floats, not parameters: they come from the model spec and are not in the state dict
+        self.output_offset = float(output_offset)
+        self.output_scale = float(output_scale)
 
     def forward(self, x):
         out, _ = self.lstm(x)
         out = self.fc(out[:, -1, :])  # take the last time step
-        return out
+        return self.output_offset + self.output_scale * out
 
 
 class CNNLSTMModel(nn.Module):
@@ -20,8 +23,11 @@ class CNNLSTMModel(nn.Module):
     - MaxPool compresses the sequence, discarding irrelevant nominal data.
     - BiLSTM processes the spikes forwards and backwards to perfectly assess remaining life.
     """
-    def __init__(self, input_size, hidden_size=64, num_layers=2, dropout=0.2):
+    def __init__(self, input_size, hidden_size=64, num_layers=2, dropout=0.2, output_offset=0.0, output_scale=1.0):
         super(CNNLSTMModel, self).__init__()
+        # Plain floats, not parameters: they come from the model spec and are not in the state dict
+        self.output_offset = float(output_offset)
+        self.output_scale = float(output_scale)
 
         # 1D Convolution over the time axis
         self.conv1 = nn.Conv1d(in_channels=input_size, out_channels=32, kernel_size=3, padding=1)
@@ -68,13 +74,22 @@ class CNNLSTMModel(nn.Module):
         out = self.dropout(out)
         out = self.relu(self.fc1(out))
         out = self.fc2(out)
-        return out
+        return self.output_offset + self.output_scale * out
 
 
-def build_model(model_type, input_size, hidden_size=64, num_layers=2, dropout=0.2):
-    """Single place that turns a model spec (saved inside every checkpoint) into a network."""
+def build_model(model_type, input_size, hidden_size=64, num_layers=2, dropout=0.2, output_offset=0.0, output_scale=1.0):
+    """
+    Single place that turns a model spec (saved inside every checkpoint) into a network.
+
+    The network predicts RUL in standardized units and its output is mapped back with
+    output_offset + output_scale * y (the training-target mean and standard deviation). Without it
+    the net starts near 0 while targets average ~80 cycles, and it reaches that scale by saturating
+    its LSTM states instead of moving the output bias, which can freeze training on a constant
+    prediction. Checkpoints saved without these keys use the defaults (0, 1): unchanged behaviour.
+    """
+    head = {"output_offset": output_offset, "output_scale": output_scale}
     if model_type == "cnn_lstm":
-        return CNNLSTMModel(input_size=input_size, hidden_size=hidden_size, num_layers=num_layers, dropout=dropout)
+        return CNNLSTMModel(input_size=input_size, hidden_size=hidden_size, num_layers=num_layers, dropout=dropout, **head)
     if model_type == "lstm":
-        return LSTMModel(input_size=input_size, hidden_size=hidden_size, num_layers=num_layers)
+        return LSTMModel(input_size=input_size, hidden_size=hidden_size, num_layers=num_layers, **head)
     raise ValueError(f"Unknown model_type {model_type!r} (expected 'cnn_lstm' or 'lstm')")

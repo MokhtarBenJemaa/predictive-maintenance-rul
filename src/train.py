@@ -112,12 +112,94 @@ def make_test_like_windows(df, seq_len, feature_cols, cuts_per_unit, seed, min_c
     return np.array(X, dtype=np.float32), np.array(y, dtype=np.float32)
 
 
+def predictions_collapsed(pred, target, min_spread_ratio=0.25):
+    """
+    True when a model ignores its input: its predictions vary far less than the targets do.
+    Collapsed runs predict one constant RUL (spread ~0); healthy runs spread their validation
+    predictions over more than 0.9 of the target spread, so 0.25 leaves a wide margin either way.
+    """
+    return float(np.std(pred)) < min_spread_ratio * float(np.std(target))
+
+
 @torch.no_grad()
 def predict_array(model, X, device, batch_size=2048):
     model.eval()
     out = [model(torch.as_tensor(X[i:i + batch_size], device=device)).squeeze(1).cpu().numpy()
            for i in range(0, len(X), batch_size)]
     return np.concatenate(out)
+
+
+def _fit(spec, X_train, y_train, X_val, y_val, train_cfg, device, loader_seed, checkpoint_path, meta, log):
+    """
+    One training attempt. Saves the best checkpoint (by test-like validation NASA score) and
+    returns (best metrics, epochs run, collapsed). Stops early, as collapsed, when the best model
+    so far still predicts an almost constant RUL after `collapse_check_epoch` epochs.
+    """
+    train_loader = DataLoader(
+        CMAPSSDataset(X_train, y_train),
+        batch_size=train_cfg['batch_size'],
+        shuffle=True,
+        generator=torch.Generator().manual_seed(loader_seed),
+    )
+    model = build_model(**spec).to(device)
+    log(f"Training {spec['model_type']} (hidden {spec['hidden_size']}, layers {spec['num_layers']}) on {device}")
+
+    nasa_criterion = NASAScore()
+    optimizer = optim.Adam(model.parameters(), lr=train_cfg['learning_rate'])
+    # Halve the learning rate whenever validation stalls for 5 epochs
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5, min_lr=1e-6)
+
+    best = {"val_nasa_mean": float('inf')}
+    best_collapsed = True
+    early_stop_patience = train_cfg.get('early_stopping_patience', 15)
+    check_epoch = train_cfg.get('collapse_check_epoch', 5)
+    patience_counter = 0
+    epoch = 0
+
+    for epoch in range(1, train_cfg['epochs'] + 1):
+        model.train()
+        train_loss, train_sq = 0.0, 0.0
+        for X_batch, y_batch in train_loader:
+            X_batch, y_batch = X_batch.to(device), y_batch.to(device)
+            y_pred = model(X_batch)
+            loss = nasa_criterion(y_pred, y_batch)
+
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+            train_loss += loss.item()
+            train_sq += torch.sum((y_pred.detach() - y_batch) ** 2).item()
+        avg_train_loss = train_loss / len(train_loader.dataset)
+        train_rmse = (train_sq / len(train_loader.dataset)) ** 0.5
+
+        # Validation on test-like windows
+        val_pred = predict_array(model, X_val, device)
+        val = rul_metrics(val_pred, y_val)
+        val_nasa_mean = val['nasa'] / len(y_val)
+        scheduler.step(val_nasa_mean)
+
+        log(f"Epoch {epoch:03d} | Train NASA/sample: {avg_train_loss:7.3f} (RMSE {train_rmse:5.2f}) | "
+            f"Val NASA/sample: {val_nasa_mean:7.3f} (RMSE {val['rmse']:5.2f})")
+
+        # Save the best checkpoint. It describes itself, so inference can never load it into the wrong architecture.
+        if val_nasa_mean < best["val_nasa_mean"]:
+            best = {"val_nasa_mean": val_nasa_mean, "val_rmse": val['rmse'], "val_mae": val['mae'], "best_epoch": epoch}
+            best_collapsed = predictions_collapsed(val_pred, y_val)
+            patience_counter = 0
+            torch.save({'epoch': epoch, 'model_state_dict': model.state_dict(), 'best_val_loss': val_nasa_mean, **meta},
+                       checkpoint_path)
+            log(f"  --> New best model saved at epoch {epoch}")
+        else:
+            patience_counter += 1
+            if patience_counter >= early_stop_patience:
+                log(f"\nEarly stopping: no improvement for {early_stop_patience} consecutive epochs.")
+                break
+
+        if epoch == check_epoch and best_collapsed:
+            break  # a collapsed network has (near-)zero gradients: more epochs will not rescue it
+
+    return best, epoch, best_collapsed
 
 
 def train_pipeline(config: Dict[str, Any], out_dir: str = DEFAULT_OUT_DIR, seed: int = None, verbose: bool = True) -> Dict[str, Any]:
@@ -157,79 +239,32 @@ def train_pipeline(config: Dict[str, Any], out_dir: str = DEFAULT_OUT_DIR, seed:
     X_val, y_val = make_test_like_windows(val_df, seq_len, feature_cols, train_cfg.get('val_cuts_per_engine', 10), seed)
     log(f"Windows of length {seq_len}: {len(X_train)} train, {len(X_val)} test-like validation")
 
-    train_loader = DataLoader(
-        CMAPSSDataset(X_train, y_train),
-        batch_size=train_cfg['batch_size'],
-        shuffle=True,
-        generator=torch.Generator().manual_seed(seed),
-    )
-
-    # 5. Model, loss, optimizer, scheduler
+    # 5. Model spec. The network predicts standardized RUL; mean and std of the training targets map
+    #    it back to cycles (see models.build_model) and are saved in the spec with the checkpoint.
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    spec = model_spec_from_config(config)
-    model = build_model(**spec).to(device)
-    log(f"Training {spec['model_type']} (hidden {spec['hidden_size']}, layers {spec['num_layers']}) on {device}")
-
-    nasa_criterion = NASAScore()
-    optimizer = optim.Adam(model.parameters(), lr=train_cfg['learning_rate'])
-    # Halve the learning rate whenever validation stalls for 5 epochs
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5, min_lr=1e-6)
-
+    spec = {**model_spec_from_config(config),
+            "output_offset": float(np.mean(y_train)), "output_scale": float(np.std(y_train))}
     checkpoint_path = os.path.join(out_dir, "best_model.pth")
-    best = {"val_nasa_mean": float('inf')}
-    early_stop_patience = train_cfg.get('early_stopping_patience', 15)
-    patience_counter = 0
-    epoch = 0
+    meta = {'model_spec': spec, 'features': list(feature_cols), 'sequence_length': seq_len,
+            'rul_max_cap': data_cfg['rul_max_cap'], 'seed': seed}
 
-    # 6. Main Training Loop
-    for epoch in range(1, train_cfg['epochs'] + 1):
-        model.train()
-        train_loss, train_sq = 0.0, 0.0
-        for X_batch, y_batch in train_loader:
-            X_batch, y_batch = X_batch.to(device), y_batch.to(device)
-            y_pred = model(X_batch)
-            loss = nasa_criterion(y_pred, y_batch)
+    # 6. Train; if the best model only predicts a constant (a collapsed run), restart from fresh weights.
+    #    The data split and scaler stay the same: only the initial weights and batch order change.
+    max_restarts = train_cfg.get('max_restarts', 2)
+    for attempt in range(max_restarts + 1):
+        if attempt:
+            set_seed(seed + 1000 * attempt)
+        best, epoch, collapsed = _fit(spec, X_train, y_train, X_val, y_val, train_cfg, device,
+                                      seed + 1000 * attempt, checkpoint_path, {**meta, 'restarts': attempt}, log)
+        if not collapsed:
+            break
+        log(f"\nAttempt {attempt + 1}: the best model predicts an almost constant RUL (collapsed run). "
+            + ("Restarting from fresh weights." if attempt < max_restarts else "No restarts left."))
 
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-
-            train_loss += loss.item()
-            train_sq += torch.sum((y_pred.detach() - y_batch) ** 2).item()
-        avg_train_loss = train_loss / len(train_loader.dataset)
-        train_rmse = (train_sq / len(train_loader.dataset)) ** 0.5
-
-        # Validation on test-like windows
-        val_pred = predict_array(model, X_val, device)
-        val = rul_metrics(val_pred, y_val)
-        val_nasa_mean = val['nasa'] / len(y_val)
-        scheduler.step(val_nasa_mean)
-
-        log(f"Epoch {epoch:03d} | Train NASA/sample: {avg_train_loss:7.3f} (RMSE {train_rmse:5.2f}) | "
-            f"Val NASA/sample: {val_nasa_mean:7.3f} (RMSE {val['rmse']:5.2f})")
-
-        # 7. Save the best checkpoint. It describes itself, so inference can never load it into the wrong architecture.
-        if val_nasa_mean < best["val_nasa_mean"]:
-            best = {"val_nasa_mean": val_nasa_mean, "val_rmse": val['rmse'], "val_mae": val['mae'], "best_epoch": epoch}
-            patience_counter = 0
-            torch.save({
-                'epoch': epoch,
-                'model_state_dict': model.state_dict(),
-                'best_val_loss': val_nasa_mean,
-                'model_spec': spec,
-                'features': list(feature_cols),
-                'sequence_length': seq_len,
-                'rul_max_cap': data_cfg['rul_max_cap'],
-                'seed': seed,
-            }, checkpoint_path)
-            log(f"  --> New best model saved at epoch {epoch}")
-        else:
-            patience_counter += 1
-            if patience_counter >= early_stop_patience:
-                log(f"\nEarly stopping: no improvement for {early_stop_patience} consecutive epochs.")
-                break
-
-    summary = {**best, "seed": seed, "epochs_run": epoch, "train_seconds": round(time.time() - started, 1), "out_dir": out_dir}
+    summary = {**best, "seed": seed, "epochs_run": epoch, "restarts": attempt, "collapsed": collapsed,
+               "train_seconds": round(time.time() - started, 1), "out_dir": out_dir}
+    if collapsed:
+        log(f"WARNING: still collapsed after {max_restarts} restarts; the saved model is not usable.")
     log(f"\nTraining complete. Best epoch {best['best_epoch']} | val NASA/sample {best['val_nasa_mean']:.3f} | "
         f"val RMSE {best['val_rmse']:.2f}. Saved to {checkpoint_path}")
     log(">>> Next: python src/evaluate.py to score the holdout test set <<<")

@@ -58,7 +58,8 @@ def run_one(name, seed, threads):
     summary = train_pipeline(config, out_dir=out_dir, seed=seed, verbose=False)
 
     predictor = Predictor(os.path.join(out_dir, "best_model.pth"), os.path.join(out_dir, "scaler.pkl"))
-    row = {"config": name, "seed": seed, **{k: summary[k] for k in ("val_nasa_mean", "val_rmse", "val_mae", "best_epoch", "epochs_run", "train_seconds")}}
+    row = {"config": name, "seed": seed, **{k: summary[k] for k in ("val_nasa_mean", "val_rmse", "val_mae", "best_epoch", "epochs_run",
+                                                         "restarts", "collapsed", "train_seconds")}}
     for ds in ("FD001", "FD003"):
         _, official, capped = evaluate_predictor(predictor, ds, config["data"]["rul_max_cap"])
         row.update({f"{ds}_rmse": official["rmse"], f"{ds}_mae": official["mae"], f"{ds}_nasa": official["nasa"],
@@ -79,7 +80,8 @@ def run_jobs(jobs, workers, threads):
             # append immediately so an interrupted study keeps its finished runs
             pd.DataFrame([row]).to_csv(RESULTS_CSV, mode="a", header=not os.path.exists(RESULTS_CSV), index=False)
             print(f"done {row['config']:20s} seed {row['seed']} | val NASA/sample {row['val_nasa_mean']:.3f} "
-                  f"| FD001 RMSE {row['FD001_rmse']:.2f} | {row['train_seconds']:.0f}s", flush=True)
+                  f"| FD001 RMSE {row['FD001_rmse']:.2f} | restarts {row['restarts']}"
+                  f"{' (STILL COLLAPSED)' if row['collapsed'] else ''} | {row['train_seconds']:.0f}s", flush=True)
 
 
 def pending(names, seeds):

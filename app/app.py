@@ -38,12 +38,15 @@ def load_fleet(dataset, rul_cap):
 
 # --- 3. Interactive Web App Layout ---
 st.title("🛫 AI Engine Predictive Maintenance")
-st.markdown("A CNN-BiLSTM reads the last cycles of an engine's sensor history and predicts how many flight cycles remain before failure.")
-st.divider()
 
 try:
     with st.spinner("Loading the model..."):
         predictor, config = load_predictor()
+    model_name = "CNN-BiLSTM" if predictor.spec["model_type"] == "cnn_lstm" else "LSTM"
+    st.markdown(f"The {model_name} network reads the last {predictor.seq_len} cycles of an engine's sensor history "
+                "and predicts how many flight cycles remain before failure.")
+    st.divider()
+    with st.spinner("Scoring the test engines..."):
         dataset = config['data']['dataset_name']
         fleet, official, test_df = load_fleet(dataset, config['data']['rul_max_cap'])
 

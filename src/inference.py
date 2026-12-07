@@ -23,7 +23,7 @@ def build_window(features, seq_len):
     """
     Returns the last `seq_len` cycles of an engine's (already scaled) history, shape (seq_len, F).
     Shorter histories are padded at the front by repeating the first cycle, not zeros:
-    zeros create an artificial cliff the CNN reads as a failure signature.
+    zeros create an artificial cliff the model reads as a failure signature.
     """
     features = np.asarray(features, dtype=np.float32)
     if features.ndim != 2 or len(features) == 0:

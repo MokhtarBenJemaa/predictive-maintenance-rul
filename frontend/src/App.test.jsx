@@ -6,7 +6,7 @@ import App from './App.jsx';
 const FEATURES = ['setting_1', 'sensor_2', 'sensor_11'];
 const HEALTH = {
   status: 'ok',
-  model: { model_type: 'cnn_lstm', input_size: 3, hidden_size: 64, num_layers: 2, dropout: 0.2 },
+  model: { model_type: 'cnn_lstm', input_size: 3, hidden_size: 64, num_layers: 2, dropout: 0.2, output_offset: 83.08, output_scale: 41.91 },
   features: FEATURES,
   sequence_length: 40,
   n_parameters: 155329,
@@ -114,6 +114,7 @@ describe('App', () => {
     expect(screen.getByText('CNN-BiLSTM · window 40 · hidden 64')).toBeTruthy();
     expect(screen.getByText('deployed')).toBeTruthy();
     expect(await screen.findByText(/155.329 parameters/)).toBeTruthy();
+    expect(screen.getByText('83.1 + 41.9 × output')).toBeTruthy(); // standardized output mapped back to cycles
   });
 
   it('predicts from an example engine history sent to the API', async () => {
