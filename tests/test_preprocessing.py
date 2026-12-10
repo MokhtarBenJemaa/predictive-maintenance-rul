@@ -2,8 +2,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from preprocessing import add_rul, create_sequences, load_and_combine_datasets, normalize_features
-from train import make_test_like_windows, split_by_unit
+from preprocessing import (SETTINGS, ConditionScaler, add_rul, create_sequences, load_and_combine_datasets, load_cmapss_data,
+                           normalize_features, split_engines, DATA_DIR)
+from train import make_test_like_windows
+import os
+
+SENSORS = ["sensor_2", "sensor_3", "sensor_4", "sensor_7", "sensor_11", "sensor_15"]
 
 
 def toy_frame():
@@ -28,15 +32,17 @@ def test_create_sequences_never_mixes_engines():
     assert y.tolist() == [3, 2, 1, 0, 1, 0]
 
 
-def test_split_by_unit_is_disjoint_complete_and_deterministic():
-    df = pd.DataFrame({"unit": np.repeat(np.arange(1, 51), 3)})
-    train_a, val_a = split_by_unit(df, 0.8, seed=7)
-    train_b, val_b = split_by_unit(df, 0.8, seed=7)
-    assert set(train_a.unit).isdisjoint(val_a.unit)
-    assert set(train_a.unit) | set(val_a.unit) == set(range(1, 51))
-    assert (train_a.unit.nunique(), val_a.unit.nunique()) == (40, 10)
-    assert set(val_a.unit) == set(val_b.unit)
-    assert set(split_by_unit(df, 0.8, seed=8)[1].unit) != set(val_a.unit)
+def test_split_by_engine_is_disjoint_complete_stratified_and_deterministic():
+    df = pd.DataFrame({"unit": np.repeat(np.arange(1, 151), 3), "dataset": np.repeat(["FD001"] * 50 + ["FD002"] * 100, 3)})
+    a, b = split_engines(df, seed=7), split_engines(df, seed=7)
+    units = {k: set(v.unit) for k, v in a.items()}
+    assert units["train"].isdisjoint(units["val"]) and units["train"].isdisjoint(units["cal"]) and units["val"].isdisjoint(units["cal"])
+    assert units["train"] | units["val"] | units["cal"] == set(range(1, 151))
+    # 10% / 10% of each dataset: 5 + 10 engines each for validation and calibration
+    for part in ("val", "cal"):
+        assert a[part].groupby("dataset").unit.nunique().to_dict() == {"FD001": 5, "FD002": 10}
+    assert all(set(a[k].unit) == set(b[k].unit) for k in a)
+    assert set(split_engines(df, seed=8)["val"].unit) != units["val"]
 
 
 def test_scaler_is_fit_on_train_only():
@@ -48,9 +54,43 @@ def test_scaler_is_fit_on_train_only():
 
 
 def test_combined_datasets_get_unique_unit_ids():
-    df = load_and_combine_datasets("FD001", ["FD003"], verbose=False)
-    assert df["unit"].nunique() == 200
+    df = load_and_combine_datasets("FD001", ["FD002", "FD003", "FD004"], verbose=False)
+    assert df["unit"].nunique() == 100 + 260 + 100 + 249
+    assert df.groupby("unit")["dataset"].nunique().max() == 1
+    assert df.groupby("dataset")["unit"].nunique().to_dict() == {"FD001": 100, "FD002": 260, "FD003": 100, "FD004": 249}
     assert df.groupby("unit")["cycles"].apply(lambda c: (c.diff().dropna() == 1).all()).all()
+
+
+def test_condition_scaler_finds_the_six_conditions_and_shares_sea_level():
+    fd002 = load_cmapss_data(os.path.join(DATA_DIR, "train_FD002.txt"))
+    fd001 = load_cmapss_data(os.path.join(DATA_DIR, "train_FD001.txt"))
+    scaler = ConditionScaler(SENSORS).fit(fd002)
+    assert len(scaler.centroids_) == 6
+    assert np.allclose(scaler.centroids_[0], [0, 0, 100], atol=0.01)  # sea level comes first
+    # FD001 flies only at sea level (settings within +-0.01 of 0, some written -0.0): all its rows map there
+    assert set(scaler.condition(fd001)) == {0}
+    # single-condition data alone gives one condition, whatever the sign of its tiny setting noise
+    assert len(ConditionScaler(SENSORS).fit(fd001).centroids_) == 1
+
+
+def test_condition_scaler_normalizes_within_each_condition_using_training_stats_only():
+    fd002 = load_cmapss_data(os.path.join(DATA_DIR, "train_FD002.txt"))
+    train, test = fd002[fd002.unit <= 200], fd002[fd002.unit > 200]
+    scaler = ConditionScaler(SENSORS).fit(train)
+    out = scaler.transform(train[SETTINGS + SENSORS])
+    assert out.shape == (len(train), len(SENSORS) + 6)
+    assert scaler.output_names[-1] == "condition_5" and scaler.n_features_in_ == 3 + len(SENSORS)
+    cond = scaler.condition(train)
+    for k in range(6):
+        z = out[cond == k, :len(SENSORS)]
+        assert np.allclose(z.mean(axis=0), 0, atol=1e-3) and np.allclose(z.std(axis=0), 1, atol=1e-3)
+    assert np.array_equal(out[:, len(SENSORS):].sum(axis=1), np.ones(len(train)))  # one-hot condition code
+    # held-out engines use the training statistics: transforming them must not change the scaler
+    before = scaler.mean_.copy()
+    scaler.transform(test[SETTINGS + SENSORS])
+    assert np.array_equal(before, scaler.mean_)
+    # arrays in raw-column order give the same result as a DataFrame
+    assert np.allclose(scaler.transform(test[SETTINGS + SENSORS].to_numpy()), scaler.transform(test[SETTINGS + SENSORS]))
 
 
 def test_test_like_validation_windows():

@@ -37,11 +37,13 @@ export const FLOW_BLEED_SENSORS = [
 export const ALL_FIELDS = [...SETTING_FIELDS, ...TEMP_PRESSURE_SENSORS, ...FLOW_BLEED_SENSORS];
 export const FIELD_BY_ID = Object.fromEntries(ALL_FIELDS.map((f) => [f.id, f]));
 
+export const DATASETS = ['FD001', 'FD002', 'FD003', 'FD004'];
+
 export const DATASET_FACTS = {
-  FD001: { conditions: 'One (sea level)', faults: 'HPC degradation' },
-  FD002: { conditions: 'Six', faults: 'HPC degradation' },
-  FD003: { conditions: 'One (sea level)', faults: 'HPC + fan degradation' },
-  FD004: { conditions: 'Six', faults: 'HPC + fan degradation' },
+  FD001: { conditions: 'One (sea level)', conditionsText: 'one operating condition (sea level)', faults: 'HPC degradation' },
+  FD002: { conditions: 'Six', conditionsText: 'six operating conditions', faults: 'HPC degradation' },
+  FD003: { conditions: 'One (sea level)', conditionsText: 'one operating condition (sea level)', faults: 'HPC + fan degradation' },
+  FD004: { conditions: 'Six', conditionsText: 'six operating conditions', faults: 'HPC + fan degradation' },
 };
 
 // Categorical series colors, validated (dataviz validate_palette.js, dark surface #131A2A).

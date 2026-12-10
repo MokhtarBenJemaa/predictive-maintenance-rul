@@ -1,30 +1,32 @@
 data:
-  # The list of informative sensors (dropped 7 flatlined sensors for better performance)
-  features: [
-    'setting_1', 'setting_2', 
-    'sensor_2', 'sensor_3', 'sensor_4', 'sensor_6', 'sensor_7', 
-    'sensor_8', 'sensor_9', 'sensor_11', 'sensor_12', 'sensor_13', 
-    'sensor_14', 'sensor_15', 'sensor_17', 'sensor_20', 'sensor_21'
+  # Sensors the model reads. The other 7 (1, 5, 6, 10, 16, 18, 19) are flat within an operating condition.
+  sensors: [
+    'sensor_2', 'sensor_3', 'sensor_4', 'sensor_7', 'sensor_8', 'sensor_9', 'sensor_11',
+    'sensor_12', 'sensor_13', 'sensor_14', 'sensor_15', 'sensor_17', 'sensor_20', 'sensor_21'
   ]
+  # "condition": normalize each sensor within its operating condition (from setting_1-3) and add a
+  # one-hot condition code, so FD002/FD004 (six conditions) and FD001/FD003 (one) share one scale.
+  # "minmax": one global min-max scaling of the columns listed under `features` (single-condition only).
+  normalization: "condition"
   # The length of the sliding window (number of past cycles) to look at 
   sequence_length: 40
   # Maximum cap on RUL to improve early-life prediction stability 
   rul_max_cap: 125
-  # Which CMAPSS sub-dataset to use (FD001 to FD004)
+  # CMAPSS sub-datasets used for training: dataset_name (also the default one shown by the apps) + extra_datasets
   dataset_name: "FD001"
-  # Additional datasets to combine with the primary one during training ([] to disable)
-  extra_datasets: ["FD003"]
+  extra_datasets: ["FD002", "FD003", "FD004"]
 
 training:
-  # The deep learning model to run (choose "lstm" or "cnn_lstm")
-  model_type: "lstm"
+  # The deep learning model to run: "lstm", "cnn_lstm" or "transformer" (heads: attention heads)
+  model_type: "transformer"
   # Network size (saved inside each checkpoint, so inference always rebuilds the right architecture)
-  hidden_size: 64
+  hidden_size: 128
   num_layers: 2
-  # How many sequences to process at once during training
-  batch_size: 64
+  # Windows per training step. 128, not 64: on the GPU a step costs about the same either way (fixed overhead),
+  # so doubling the batch halves the epoch time
+  batch_size: 128
   # The learning rate for the optimizer
-  learning_rate: 0.001
+  learning_rate: 0.0005
   # The number of full passes over the training data
   epochs: 100
   # Percentage of neurons to drop during training to avoid overfitting
@@ -35,9 +37,14 @@ training:
   # collapsed (its network is saturated); it is restarted from fresh weights, at most max_restarts times
   collapse_check_epoch: 5
   max_restarts: 2
-  # Validation mimics the test set: each validation engine is cut at this many random points
-  # and only the window ending at the cut is scored
-  val_cuts_per_engine: 10
+  # Engines are split per dataset: these shares go to validation (early stopping, model choice) and
+  # calibration (the ensemble's blend weight and RUL range); the rest to training
+  val_fraction: 0.1
+  calibration_fraction: 0.1
+  # Validation mimics the test set: each validation engine is cut at this many random points (never
+  # before cycle val_min_cycles, the shortest test engine) and only the window ending at the cut is scored
+  val_cuts_per_engine: 20
+  val_min_cycles: 19
 
 system:
   # Set the random seed to make results reproducible 

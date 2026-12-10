@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { configLabel, parseCycles, toCsv } from './utils.js';
+import { configLabel, ensembleLabel, modelName, parseCycles, toCsv } from './utils.js';
 
 const FEATURES = ['setting_1', 'sensor_2', 'sensor_11'];
 
@@ -45,5 +45,20 @@ describe('configLabel', () => {
     expect(configLabel('lstm_w30_h128')).toBe('LSTM · window 30 · hidden 128');
     expect(configLabel('baseline_gbm')).toBe('Gradient boosting (baseline)');
     expect(configLabel('something_else')).toBe('something_else');
+  });
+});
+
+describe('model names', () => {
+  it('names every model type and study configuration', () => {
+    expect(modelName('transformer')).toBe('Transformer');
+    expect(configLabel('transformer_w40_d128')).toBe('Transformer · window 40 · width 128');
+    expect(configLabel('lstm_w30_h64')).toBe('LSTM · window 30 · hidden 64');
+    expect(configLabel('cnn_lstm_w40_h64')).toBe('CNN-BiLSTM · window 40 · hidden 64');
+  });
+
+  it('mentions gradient boosting only when the ensemble gives it weight', () => {
+    expect(ensembleLabel({ networks: 5, gradient_boosting_weight: 0 }, 'transformer')).toBe('5 × Transformer');
+    expect(ensembleLabel({ networks: 5, gradient_boosting_weight: 0.4 }, 'lstm')).toBe('5 × LSTM + gradient boosting');
+    expect(ensembleLabel(null, 'cnn_lstm')).toBe('CNN-BiLSTM');
   });
 });

@@ -1,6 +1,6 @@
 /* Fleet Overview: real predictions for every engine of the holdout test set (GET /api/fleet) */
 import { useMemo, useState } from 'react';
-import { useApi } from '../api.js';
+import { useApi, withDataset } from '../api.js';
 import { downloadText, fmtRange, fmtSigned, toCsv } from '../utils.js';
 import { DATASET_FACTS } from '../fields.js';
 import { BarChart, ChartTooltip, Legend } from './charts.jsx';
@@ -190,7 +190,10 @@ function AccuracyCard({ metrics, onNavigate }) {
           ))}
         </div>
         <div className="note">
-          Mean bias {fmtSigned(m.bias, 1)} cycles ({m.bias < 0 ? 'leans early, the safe side' : 'leans late'}).
+          Mean bias {fmtSigned(m.bias, 1)} cycles ({m.bias < 0 ? 'leans early, the safe side' : 'leans late'}
+          {metrics.capped && Math.abs(metrics.capped.bias - m.bias) >= 1
+            ? `; ${fmtSigned(metrics.capped.bias, 1)} with true RUL capped at ${metrics.rul_cap}, since training labels stop there`
+            : ''}).
           {range
             ? ` Each engine also gets a ${Math.round(range.level * 100)}% range, which contained the true RUL for ${Math.round(range.coverage * 100)}% of these engines: plan maintenance from its low end.`
             : ' Leave at least the typical error as margin when planning maintenance.'}
@@ -200,9 +203,9 @@ function AccuracyCard({ metrics, onNavigate }) {
   );
 }
 
-export default function Dashboard({ onEngineClick, onNavigate }) {
-  const fleet = useApi('/fleet');
-  const metrics = useApi('/metrics');
+export default function Dashboard({ dataset: selected, onEngineClick, onNavigate }) {
+  const fleet = useApi(withDataset('/fleet', selected));
+  const metrics = useApi(withDataset('/metrics', selected));
   if (fleet.loading) return <Loading label="Loading fleet predictions…" />;
   if (fleet.error) return <ApiError message={fleet.error} />;
 
@@ -226,7 +229,7 @@ export default function Dashboard({ onEngineClick, onNavigate }) {
 
       <div className="grid grid-4" style={{ marginBottom: 16 }}>
         <KpiCard label="Engines Monitored" value={engines.length} kind="info"
-          foot={<span>{dataset}{facts ? ` · ${facts.conditions.toLowerCase()} operating condition` : ''}</span>} />
+          foot={<span>{dataset}{facts ? ` · ${facts.conditionsText}` : ''}</span>} />
         <KpiCard label="Critical (RUL < 30)" value={counts.critical} kind="crit"
           foot={<span style={{ color: '#FCA5A5' }}>⛔ Plan removal / overhaul</span>} />
         <KpiCard label="Warning (RUL 30–60)" value={counts.warning} kind="warn"

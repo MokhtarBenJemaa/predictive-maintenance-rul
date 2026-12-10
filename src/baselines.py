@@ -11,14 +11,14 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from preprocessing import load_and_combine_datasets, add_rul, normalize_features, create_sequences
 from inference import ROOT, build_window, window_summary
 from metrics import rul_metrics
-from train import load_config, split_by_unit, make_test_like_windows
+from train import load_config, prepare_data
 from evaluate import load_test_set
 
 RESULTS_DIR = os.path.join(ROOT, "results")
-SEEDS = [42, 43, 44]
+SEEDS = [42, 43, 44]  # gradient-boosting seeds; the engine split is the study's (config system.seed)
+TEST_SETS = ["FD001", "FD002", "FD003", "FD004"]
 
 
 def test_windows(scaler, features, seq_len, dataset):
@@ -30,14 +30,10 @@ def test_windows(scaler, features, seq_len, dataset):
     return X, true_rul[order.astype(int) - 1]
 
 
-def run_baselines(seed, config):
-    data_cfg = config["data"]
-    features, seq_len, cap = data_cfg["features"], data_cfg["sequence_length"], data_cfg["rul_max_cap"]
-    df = add_rul(load_and_combine_datasets(data_cfg["dataset_name"], data_cfg.get("extra_datasets", []), verbose=False), cap)
-    train_df, val_df = split_by_unit(df, 0.8, seed)
-    train_df, val_df, scaler = normalize_features(train_df, val_df, features)
-    X_train, y_train = create_sequences(train_df, seq_len, features)
-    X_val, y_val = make_test_like_windows(val_df, seq_len, features, config["training"].get("val_cuts_per_engine", 10), seed)
+def run_baselines(seed, config, data):
+    seq_len, cap = config["data"]["sequence_length"], config["data"]["rul_max_cap"]
+    scaler, features = data["scaler"], data["raw_cols"]
+    X_train, y_train, X_val, y_val = data["X_train"], data["y_train"], data["X_val"], data["y_val"]
 
     gbm = HistGradientBoostingRegressor(max_iter=400, learning_rate=0.05, random_state=seed)
     gbm.fit(window_summary(X_train), y_train)
@@ -51,7 +47,7 @@ def run_baselines(seed, config):
     for name, predict in models.items():
         val = rul_metrics(predict(X_val), y_val)
         row = {"config": name, "seed": seed, "val_nasa_mean": val["nasa"] / len(y_val), "val_rmse": val["rmse"], "val_mae": val["mae"]}
-        for ds in ("FD001", "FD003"):
+        for ds in TEST_SETS:
             X_test, true = test_windows(scaler, features, seq_len, ds)
             pred = predict(X_test)
             official, capped = rul_metrics(pred, true), rul_metrics(pred, np.minimum(true, cap))
@@ -63,11 +59,12 @@ def run_baselines(seed, config):
 
 def main():
     config = load_config()
-    rows = [r for seed in SEEDS for r in run_baselines(seed, config)]
+    data = prepare_data(config, config["system"]["seed"])
+    rows = [r for seed in SEEDS for r in run_baselines(seed, config, data)]
     os.makedirs(RESULTS_DIR, exist_ok=True)
     out = pd.DataFrame(rows)
     out.to_csv(os.path.join(RESULTS_DIR, "baselines.csv"), index=False)
-    print(out.groupby("config")[["val_rmse", "FD001_rmse", "FD001_nasa", "FD003_rmse"]].mean().round(2))
+    print(out.groupby("config")[["val_nasa_mean", "val_rmse"] + [f"{ds}_rmse" for ds in TEST_SETS]].mean().round(2))
 
 
 if __name__ == "__main__":

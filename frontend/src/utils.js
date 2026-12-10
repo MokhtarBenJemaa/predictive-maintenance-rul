@@ -1,10 +1,22 @@
 /** Human-readable name for an experiment config such as "cnn_lstm_w40_h64" or "baseline_gbm". */
+const MODEL_NAMES = { lstm: 'LSTM', cnn_lstm: 'CNN-BiLSTM', transformer: 'Transformer' };
+
+/** Display name of a model_type from the API. */
+export const modelName = (type) => MODEL_NAMES[type] ?? type;
+
+/** Display name of a study configuration (results/experiments.csv). */
 export function configLabel(name) {
   if (name === 'baseline_gbm') return 'Gradient boosting (baseline)';
   if (name === 'baseline_mean_rul') return 'Always predict the mean RUL (baseline)';
-  const m = /^(cnn_lstm|lstm)_w(\d+)_h(\d+)$/.exec(name || '');
+  const m = /^(cnn_lstm|lstm|transformer)_w(\d+)_([hd])(\d+)$/.exec(name || '');
   if (!m) return name;
-  return `${m[1] === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'} · window ${m[2]} · hidden ${m[3]}`;
+  return `${modelName(m[1])} · window ${m[2]} · ${m[3] === 'd' ? 'width' : 'hidden'} ${m[4]}`;
+}
+
+/** How the deployed ensemble combines its parts, e.g. "5 × Transformer" or "5 × LSTM + gradient boosting". */
+export function ensembleLabel(ensemble, modelType) {
+  const base = `${ensemble ? `${ensemble.networks} × ` : ''}${modelName(modelType)}`;
+  return ensemble?.gradient_boosting_weight > 0 ? `${base} + gradient boosting` : base;
 }
 
 /**

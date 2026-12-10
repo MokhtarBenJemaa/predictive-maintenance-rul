@@ -1,7 +1,7 @@
 /* Predict: RUL from an engine's recent sensor history (POST /api/predict) */
 import { useState } from 'react';
-import { getJson, postJson, useApi } from '../api.js';
-import { downloadText, engineCycles, fmtRange, parseCycles, toCsv } from '../utils.js';
+import { STATIC, STATIC_PREDICT, getJson, postJson, useApi, withDataset } from '../api.js';
+import { downloadText, engineCycles, ensembleLabel, fmtRange, parseCycles, toCsv } from '../utils.js';
 import { FLOW_BLEED_SENSORS, SETTING_FIELDS, TEMP_PRESSURE_SENSORS } from '../fields.js';
 import { RulGauge } from './charts.jsx';
 import { ApiError, Loading } from './common.jsx';
@@ -147,7 +147,7 @@ function PredictionOutput({ result, level, onReset }) {
   );
 }
 
-export default function PredictPage() {
+export default function PredictPage({ dataset }) {
   const health = useApi('/health');
   const [mode, setMode] = useState('history');
   const [text, setText] = useState('');
@@ -166,7 +166,7 @@ export default function PredictPage() {
   const level = Math.round((ensemble?.range_level ?? 0.8) * 100);
   const parsed = mode === 'history' && text.trim() ? parseCycles(text, features) : null;
   const filled = features.filter((f) => values[f] !== undefined && values[f] !== '' && Number.isFinite(Number(values[f]))).length;
-  const canSubmit = !busy && (mode === 'history' ? Boolean(parsed?.cycles) : filled === features.length);
+  const canSubmit = !STATIC && !busy && (mode === 'history' ? Boolean(parsed?.cycles) : filled === features.length);
 
   const reset = () => { setResult(null); setError(null); };
   const switchMode = (m) => { setMode(m); reset(); };
@@ -174,7 +174,7 @@ export default function PredictPage() {
   const loadExample = async () => {
     reset();
     try {
-      const engine = await getJson(`/engines/${Number(exampleUnit)}`);
+      const engine = await getJson(withDataset(`/engines/${Number(exampleUnit)}`, dataset));
       const cycles = engineCycles(engine, features);
       setText(toCsv(cycles, features));
       setValues(Object.fromEntries(features.map((f) => [f, String(cycles[cycles.length - 1][f])])));
@@ -215,12 +215,14 @@ export default function PredictPage() {
           <div className="page-sub">Send an engine's recent sensor readings to the model and get its RUL estimate</div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <label className="mono" style={{ fontSize: 12, color: 'var(--text-dim)' }} htmlFor="example-unit">example: test engine #</label>
-          <input id="example-unit" className="select" style={{ width: 70 }} type="number" min="1" max="100"
+          <label className="mono" style={{ fontSize: 12, color: 'var(--text-dim)' }} htmlFor="example-unit">example: {dataset} test engine #</label>
+          <input id="example-unit" className="select" style={{ width: 70 }} type="number" min="1" max="259"
             value={exampleUnit} onChange={(e) => setExampleUnit(e.target.value)} />
           <button className="btn" onClick={loadExample}>↺ Load example</button>
         </div>
       </div>
+
+      {STATIC && <div className="note warn" style={{ marginBottom: 16 }}>{STATIC_PREDICT}</div>}
 
       <div className="predict-grid">
         <div className="card terminal-card">
@@ -300,8 +302,7 @@ export default function PredictPage() {
             <div>
               <h3 className="card-title">Prediction</h3>
               <div className="card-sub">
-                {ensemble ? `${ensemble.networks} × ` : ''}{health.data.model.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'}
-                {ensemble ? ' + gradient boosting' : ''} · last {seqLen} cycles
+                {ensembleLabel(ensemble, health.data.model.model_type)} · last {seqLen} cycles
               </div>
             </div>
           </div>

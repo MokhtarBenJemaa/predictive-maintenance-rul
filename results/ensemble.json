@@ -1,18 +1,20 @@
 {
-  "nn_weight": 0.6,
+  "config": "transformer_w40_d128",
+  "nn_weight": 1.0,
   "weights_tried": {
-    "0.0": 2.1163,
-    "0.1": 1.9886,
-    "0.2": 1.886,
-    "0.3": 1.8069,
-    "0.4": 1.7483,
-    "0.5": 1.7105,
-    "0.6": 1.6927,
-    "0.7": 1.6942,
-    "0.8": 1.7133,
-    "0.9": 1.7498,
-    "1.0": 1.8053
+    "0.0": 4.8782,
+    "0.1": 4.4573,
+    "0.2": 4.128,
+    "0.3": 3.8693,
+    "0.4": 3.6666,
+    "0.5": 3.5088,
+    "0.6": 3.3882,
+    "0.7": 3.2994,
+    "0.8": 3.2385,
+    "0.9": 3.2041,
+    "1.0": 3.1942
   },
+  "calibration_engines": 71,
   "interval": {
     "level": 0.8,
     "edges": [
@@ -21,146 +23,406 @@
       75,
       100
     ],
+    "spread_edges": [
+      2.611449055564231,
+      4.3102528495743195
+    ],
     "lo": [
-      -2.72,
-      -4.82,
-      -12.86,
-      -19.27,
-      -12.7
+      [
+        0.0,
+        -1.04,
+        -8.45
+      ],
+      [
+        -8.89,
+        -6.23,
+        -8.36
+      ],
+      [
+        -5.46,
+        -9.06,
+        -14.48
+      ],
+      [
+        -22.58,
+        -25.99,
+        -24.38
+      ],
+      [
+        -8.53,
+        -19.35,
+        -17.84
+      ]
     ],
     "hi": [
-      3.25,
-      8.77,
-      12.04,
-      30.74,
-      null
+      [
+        8.51,
+        7.66,
+        8.61
+      ],
+      [
+        12.55,
+        10.38,
+        15.56
+      ],
+      [
+        26.16,
+        17.13,
+        16.25
+      ],
+      [
+        41.0,
+        26.14,
+        46.06
+      ],
+      [
+        null,
+        null,
+        null
+      ]
     ],
-    "n_per_band": [
-      312,
-      269,
-      248,
-      304,
-      867
+    "n": [
+      [
+        274,
+        213,
+        73
+      ],
+      [
+        89,
+        164,
+        159
+      ],
+      [
+        35,
+        105,
+        209
+      ],
+      [
+        30,
+        133,
+        354
+      ],
+      [
+        754,
+        569,
+        389
+      ]
+    ]
+  },
+  "interval_band_only": {
+    "level": 0.8,
+    "edges": [
+      25,
+      50,
+      75,
+      100
+    ],
+    "spread_edges": [],
+    "lo": [
+      [
+        -1.57
+      ],
+      [
+        -7.71
+      ],
+      [
+        -12.9
+      ],
+      [
+        -24.53
+      ],
+      [
+        -15.99
+      ]
+    ],
+    "hi": [
+      [
+        8.01
+      ],
+      [
+        12.69
+      ],
+      [
+        19.79
+      ],
+      [
+        39.3
+      ],
+      [
+        null
+      ]
+    ],
+    "n": [
+      [
+        560
+      ],
+      [
+        412
+      ],
+      [
+        349
+      ],
+      [
+        517
+      ],
+      [
+        1712
+      ]
     ]
   },
   "validation": {
     "single_network": {
-      "val_nasa_mean": 1.918,
-      "val_rmse": 11.8004,
-      "val_mae": 8.2663
+      "nasa_mean": 2.4696,
+      "rmse": 12.7585,
+      "mae": 9.0962
     },
     "network_average": {
-      "val_nasa_mean": 1.8053,
-      "val_rmse": 11.4708,
-      "val_mae": 7.9859
+      "nasa_mean": 2.0909,
+      "rmse": 12.0489,
+      "mae": 8.5693
     },
     "gradient_boosting": {
-      "val_nasa_mean": 2.1163,
-      "val_rmse": 11.4491,
-      "val_mae": 7.8557
+      "nasa_mean": 2.7732,
+      "rmse": 13.1974,
+      "mae": 9.3536
     },
     "ensemble": {
-      "val_nasa_mean": 1.6927,
-      "val_rmse": 10.8589,
-      "val_mae": 7.5271
+      "nasa_mean": 2.0909,
+      "rmse": 12.0489,
+      "mae": 8.5693
     },
     "members": [
       {
-        "val_nasa_mean": 2.0105,
-        "val_rmse": 11.9546,
-        "val_mae": 8.144
+        "nasa_mean": 2.5258,
+        "rmse": 12.2984,
+        "mae": 8.5017
       },
       {
-        "val_nasa_mean": 1.9475,
-        "val_rmse": 11.6292,
-        "val_mae": 8.0176
+        "nasa_mean": 2.5585,
+        "rmse": 13.0169,
+        "mae": 9.4121
       },
       {
-        "val_nasa_mean": 1.9006,
-        "val_rmse": 11.7166,
-        "val_mae": 8.119
+        "nasa_mean": 2.3768,
+        "rmse": 13.023,
+        "mae": 9.4456
       },
       {
-        "val_nasa_mean": 1.7949,
-        "val_rmse": 11.8313,
-        "val_mae": 8.5546
+        "nasa_mean": 2.5448,
+        "rmse": 12.9599,
+        "mae": 9.1581
       },
       {
-        "val_nasa_mean": 1.9366,
-        "val_rmse": 11.8701,
-        "val_mae": 8.4962
+        "nasa_mean": 2.3419,
+        "rmse": 12.4941,
+        "mae": 8.9632
       }
     ]
   },
   "test": {
     "FD001": {
       "ensemble": {
-        "rmse": 13.381,
-        "mae": 9.231,
-        "nasa": 266.679,
-        "bias": -1.51,
-        "within_10_pct": 67.0,
-        "rmse_capped": 11.86,
-        "range_coverage": 0.82,
-        "range_coverage_capped_truth": 0.82,
-        "open_ended_pct": 37.0,
-        "mean_closed_range_width": 25.5
+        "rmse": 13.064,
+        "mae": 8.947,
+        "nasa": 265.454,
+        "bias": -2.77,
+        "within_10_pct": 68.0,
+        "rmse_capped": 11.856,
+        "range": {
+          "coverage": 0.82,
+          "open_ended_pct": 36.0,
+          "mean_closed_width": 30.1
+        },
+        "range_band_only": {
+          "coverage": 0.87,
+          "open_ended_pct": 36.0,
+          "mean_closed_width": 31.7
+        }
       },
       "single_network": {
-        "rmse": 14.556,
-        "mae": 10.0864,
-        "nasa": 304.7712,
-        "bias": -3.2644,
-        "within_10_pct": 66.6
+        "rmse": 13.5332,
+        "mae": 9.5356,
+        "nasa": 290.5046,
+        "bias": -2.7702,
+        "within_10_pct": 64.6
       },
       "network_average": {
-        "rmse": 14.307,
-        "mae": 9.826,
-        "nasa": 291.11,
-        "bias": -3.265,
-        "within_10_pct": 67.0
+        "rmse": 13.064,
+        "mae": 8.947,
+        "nasa": 265.454,
+        "bias": -2.77,
+        "within_10_pct": 68.0
       },
       "gradient_boosting": {
-        "rmse": 13.611,
-        "mae": 10.165,
-        "nasa": 333.112,
-        "bias": 1.122,
-        "within_10_pct": 62.0
+        "rmse": 12.754,
+        "mae": 9.287,
+        "nasa": 245.713,
+        "bias": 0.119,
+        "within_10_pct": 67.0
+      }
+    },
+    "FD002": {
+      "ensemble": {
+        "rmse": 25.402,
+        "mae": 16.431,
+        "nasa": 5827.357,
+        "bias": -10.765,
+        "within_10_pct": 54.44,
+        "rmse_capped": 12.446,
+        "range": {
+          "coverage": 0.815,
+          "open_ended_pct": 36.3,
+          "mean_closed_width": 30.5
+        },
+        "range_band_only": {
+          "coverage": 0.849,
+          "open_ended_pct": 36.3,
+          "mean_closed_width": 30.5
+        }
+      },
+      "single_network": {
+        "rmse": 25.7852,
+        "mae": 17.026,
+        "nasa": 6269.8726,
+        "bias": -10.7648,
+        "within_10_pct": 53.5136
+      },
+      "network_average": {
+        "rmse": 25.402,
+        "mae": 16.431,
+        "nasa": 5827.357,
+        "bias": -10.765,
+        "within_10_pct": 54.44
+      },
+      "gradient_boosting": {
+        "rmse": 24.974,
+        "mae": 16.436,
+        "nasa": 4988.805,
+        "bias": -7.406,
+        "within_10_pct": 54.44
       }
     },
     "FD003": {
       "ensemble": {
-        "rmse": 12.543,
-        "mae": 8.931,
-        "nasa": 231.28,
-        "bias": -1.117,
-        "within_10_pct": 66.0,
-        "rmse_capped": 10.624,
-        "range_coverage": 0.82,
-        "range_coverage_capped_truth": 0.82,
-        "open_ended_pct": 39.0,
-        "mean_closed_range_width": 21.9
+        "rmse": 13.819,
+        "mae": 10.25,
+        "nasa": 288.732,
+        "bias": -1.691,
+        "within_10_pct": 63.0,
+        "rmse_capped": 12.228,
+        "range": {
+          "coverage": 0.78,
+          "open_ended_pct": 40.0,
+          "mean_closed_width": 25.5
+        },
+        "range_band_only": {
+          "coverage": 0.8,
+          "open_ended_pct": 40.0,
+          "mean_closed_width": 27.0
+        }
       },
       "single_network": {
-        "rmse": 14.0396,
-        "mae": 9.9518,
-        "nasa": 286.2894,
-        "bias": -2.2894,
-        "within_10_pct": 64.2
+        "rmse": 14.312,
+        "mae": 10.8792,
+        "nasa": 320.956,
+        "bias": -1.6912,
+        "within_10_pct": 59.4
       },
       "network_average": {
-        "rmse": 13.701,
-        "mae": 9.584,
-        "nasa": 265.112,
-        "bias": -2.289,
-        "within_10_pct": 65.0
+        "rmse": 13.819,
+        "mae": 10.25,
+        "nasa": 288.732,
+        "bias": -1.691,
+        "within_10_pct": 63.0
       },
       "gradient_boosting": {
-        "rmse": 12.316,
-        "mae": 9.04,
-        "nasa": 242.752,
-        "bias": 0.641,
-        "within_10_pct": 60.0
+        "rmse": 12.904,
+        "mae": 9.32,
+        "nasa": 256.193,
+        "bias": 0.016,
+        "within_10_pct": 65.0
+      }
+    },
+    "FD004": {
+      "ensemble": {
+        "rmse": 26.004,
+        "mae": 17.908,
+        "nasa": 4570.351,
+        "bias": -11.44,
+        "within_10_pct": 48.79,
+        "rmse_capped": 12.802,
+        "range": {
+          "coverage": 0.863,
+          "open_ended_pct": 40.3,
+          "mean_closed_width": 32.9
+        },
+        "range_band_only": {
+          "coverage": 0.819,
+          "open_ended_pct": 40.3,
+          "mean_closed_width": 32.0
+        }
+      },
+      "single_network": {
+        "rmse": 26.4948,
+        "mae": 18.5074,
+        "nasa": 5208.6738,
+        "bias": -11.4404,
+        "within_10_pct": 47.7418
+      },
+      "network_average": {
+        "rmse": 26.004,
+        "mae": 17.908,
+        "nasa": 4570.351,
+        "bias": -11.44,
+        "within_10_pct": 48.79
+      },
+      "gradient_boosting": {
+        "rmse": 27.193,
+        "mae": 18.375,
+        "nasa": 6856.623,
+        "bias": -9.31,
+        "within_10_pct": 49.597
+      }
+    }
+  },
+  "test_by_model_disagreement": {
+    "low": {
+      "engines": 216,
+      "range": {
+        "coverage": 0.782,
+        "open_ended_pct": 46.8,
+        "mean_closed_width": 15.8
+      },
+      "range_band_only": {
+        "coverage": 0.852,
+        "open_ended_pct": 46.8,
+        "mean_closed_width": 16.5
+      }
+    },
+    "medium": {
+      "engines": 244,
+      "range": {
+        "coverage": 0.848,
+        "open_ended_pct": 42.2,
+        "mean_closed_width": 23.5
+      },
+      "range_band_only": {
+        "coverage": 0.857,
+        "open_ended_pct": 42.2,
+        "mean_closed_width": 28.4
+      }
+    },
+    "high": {
+      "engines": 247,
+      "range": {
+        "coverage": 0.846,
+        "open_ended_pct": 26.7,
+        "mean_closed_width": 45.5
+      },
+      "range_band_only": {
+        "coverage": 0.798,
+        "open_ended_pct": 26.7,
+        "mean_closed_width": 41.5
       }
     }
   }

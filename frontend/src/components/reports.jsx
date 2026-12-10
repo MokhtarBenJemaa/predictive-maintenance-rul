@@ -1,6 +1,6 @@
 /* Model Performance: real test-set metrics (GET /api/metrics) and architecture (GET /api/health) */
 import { Fragment } from 'react';
-import { useApi } from '../api.js';
+import { useApi, withDataset } from '../api.js';
 import { configLabel, fmtSigned } from '../utils.js';
 import { ErrorHistogram, Legend, ScatterChart } from './charts.jsx';
 import { ApiError, Loading } from './common.jsx';
@@ -17,6 +17,7 @@ function MetricCard({ label, value, unit, foot }) {
   );
 }
 
+const TEST_SETS = ['FD001', 'FD002', 'FD003', 'FD004'];
 const pm = (mean, std, digits = 2) => (mean == null ? '—' : std == null ? mean.toFixed(digits) : `${mean.toFixed(digits)} ± ${std.toFixed(digits)}`);
 
 function BenchmarkTable({ rows, selected, ensemble }) {
@@ -34,22 +35,20 @@ function BenchmarkTable({ rows, selected, ensemble }) {
         <div>
           <h3 className="card-title">Benchmark: Configurations and Baselines</h3>
           <div className="card-sub">
-            Mean ± standard deviation over training seeds, same protocol for every row. The deployed {ensemble ? 'network design' : 'model'} was
-            chosen on validation only (sorted top to bottom); test columns are for reporting.
+            Mean ± standard deviation over training seeds, all trained on the same engines of the four datasets. The
+            deployed {ensemble ? 'network design' : 'model'} was chosen on validation only (sorted top to bottom); test
+            RMSE is against the official answers and is for reporting.
           </div>
         </div>
       </div>
       <table className="table">
         <thead>
           <tr>
-            <th style={{ width: '32%' }}>Model</th>
+            <th style={{ width: '28%' }}>Model</th>
             <th>Seeds</th>
             <th>Val NASA / sample</th>
             <th>Val RMSE</th>
-            <th>FD001 RMSE</th>
-            <th>FD001 MAE</th>
-            <th>FD001 NASA</th>
-            <th>FD003 RMSE</th>
+            {TEST_SETS.map((ds) => <th key={ds}>{ds} RMSE</th>)}
           </tr>
         </thead>
         <tbody>
@@ -64,10 +63,7 @@ function BenchmarkTable({ rows, selected, ensemble }) {
                 <td className="cell-mono">{r.seeds}</td>
                 <td className="cell-mono">{pm(r.val_nasa_mean, r.val_nasa_mean_std, 3)}</td>
                 <td className="cell-mono">{pm(r.val_rmse, r.val_rmse_std)}</td>
-                <td className="cell-mono">{pm(r.FD001_rmse, r.FD001_rmse_std)}</td>
-                <td className="cell-mono">{pm(r.FD001_mae, r.FD001_mae_std)}</td>
-                <td className="cell-mono">{pm(r.FD001_nasa, r.FD001_nasa_std, 0)}</td>
-                <td className="cell-mono">{pm(r.FD003_rmse, r.FD003_rmse_std)}</td>
+                {TEST_SETS.map((ds) => <td key={ds} className="cell-mono">{pm(r[`${ds}_rmse`], r[`${ds}_rmse_std`])}</td>)}
               </tr>
             );
           })}
@@ -87,14 +83,18 @@ const ENSEMBLE_ROWS = [
 function EnsembleTable({ report, networks }) {
   const n = (v, d) => (v == null ? '—' : v.toFixed(d));
   const w = report.nn_weight;
+  const tests = TEST_SETS.filter((ds) => report.test[ds]);
   return (
     <div className="card">
       <div className="card-head">
         <div>
           <h3 className="card-title">What the Ensemble Adds</h3>
           <div className="card-sub">
-            {networks} networks trained with different seeds on the same engine split, averaged, then blended with gradient
-            boosting ({w} × networks + {Math.round((1 - w) * 10) / 10} × boosting; weight chosen on validation NASA score).
+            {networks} networks trained with different seeds on the same engines, then averaged.{' '}
+            {w < 1
+              ? `Blended with gradient boosting: ${w} × networks + ${Math.round((1 - w) * 10) / 10} × boosting (weight chosen on held-out calibration engines).`
+              : 'Blending in gradient boosting was tried on held-out calibration engines and got weight 0: the networks alone scored best, so the deployed ensemble is their average.'}
+            {' '}&quot;One network&quot; is the average score of the networks, each scored alone.
           </div>
         </div>
       </div>
@@ -104,30 +104,76 @@ function EnsembleTable({ report, networks }) {
             <th style={{ width: '28%' }}>Model</th>
             <th>Val NASA / sample</th>
             <th>Val RMSE</th>
-            <th>FD001 RMSE</th>
-            <th>FD001 NASA</th>
-            <th>FD003 RMSE</th>
-            <th>FD003 NASA</th>
+            {tests.map((ds) => <th key={ds}>{ds} RMSE</th>)}
           </tr>
         </thead>
         <tbody>
           {ENSEMBLE_ROWS.map(({ key, label }) => {
             const ours = key === 'ensemble';
             const v = report.validation[key] ?? {};
-            const t1 = report.test.FD001?.[key] ?? {};
-            const t3 = report.test.FD003?.[key] ?? {};
             return (
               <tr key={key} style={ours ? { background: 'rgba(59,130,246,0.06)' } : {}}>
                 <td style={{ fontWeight: ours ? 600 : 400 }}>{label}</td>
-                <td className="cell-mono">{n(v.val_nasa_mean, 3)}</td>
-                <td className="cell-mono">{n(v.val_rmse, 2)}</td>
-                <td className="cell-mono">{n(t1.rmse, 2)}</td>
-                <td className="cell-mono">{n(t1.nasa, 0)}</td>
-                <td className="cell-mono">{n(t3.rmse, 2)}</td>
-                <td className="cell-mono">{n(t3.nasa, 0)}</td>
+                <td className="cell-mono">{n(v.nasa_mean ?? v.val_nasa_mean, 3)}</td>
+                <td className="cell-mono">{n(v.rmse ?? v.val_rmse, 2)}</td>
+                {tests.map((ds) => <td key={ds} className="cell-mono">{n(report.test[ds][key]?.rmse, 2)}</td>)}
               </tr>
             );
           })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
+const cyc = (v) => (v == null ? '—' : `${Math.round(v)}`);
+
+function RangeTable({ report, level }) {
+  const groups = report.test_by_model_disagreement ?? {};
+  const rows = [
+    ...TEST_SETS.filter((ds) => report.test[ds]?.ensemble?.range).map((ds) => ({
+      key: ds, label: `${ds} test set`, n: null, a: report.test[ds].ensemble.range, b: report.test[ds].ensemble.range_band_only,
+    })),
+    ...['low', 'medium', 'high'].filter((k) => groups[k]).map((k) => ({
+      key: k, label: `Models disagree: ${k}`, n: groups[k].engines, a: groups[k].range, b: groups[k].range_band_only,
+    })),
+  ];
+  if (!rows.length) return null;
+  return (
+    <div className="card">
+      <div className="card-head">
+        <div>
+          <h3 className="card-title">How Well the {level}% Range Holds</h3>
+          <div className="card-sub">
+            Share of test engines whose true RUL falls inside their range, and the average width of ranges that have an
+            upper end. The deployed range depends on the predicted RUL and on how much the ensemble&apos;s models
+            disagree (a third of calibration cases per level); the band-only range (predicted RUL alone) is shown for comparison.
+          </div>
+        </div>
+      </div>
+      <table className="table">
+        <thead>
+          <tr>
+            <th style={{ width: '28%' }}>Engines</th>
+            <th>Inside the range</th>
+            <th>Width (cycles)</th>
+            <th>Open-ended</th>
+            <th>Band-only: inside</th>
+            <th>Band-only: width</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.key}>
+              <td>{r.label}{r.n != null && <span style={{ color: 'var(--text-dim)' }}> · {r.n} engines</span>}</td>
+              <td className="cell-mono">{pct(r.a?.coverage)}</td>
+              <td className="cell-mono">{cyc(r.a?.mean_closed_width)}</td>
+              <td className="cell-mono">{r.a ? `${Math.round(r.a.open_ended_pct)}%` : '—'}</td>
+              <td className="cell-mono" style={{ color: 'var(--text-dim)' }}>{pct(r.b?.coverage)}</td>
+              <td className="cell-mono" style={{ color: 'var(--text-dim)' }}>{cyc(r.b?.mean_closed_width)}</td>
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>
@@ -142,9 +188,17 @@ function Architecture({ health }) {
   const output = s.output_scale
     ? { name: 'RUL', param: `${s.output_offset.toFixed(1)} + ${s.output_scale.toFixed(1)} × output` }
     : { name: 'RUL', param: 'cycles' };
-  const blocks = s.model_type === 'cnn_lstm'
+  const input = { name: 'Input', param: `${s.input_size} channels × ${health.sequence_length} cycles` };
+  const blocks = s.model_type === 'transformer'
     ? [
-      { name: 'Input', param: `${s.input_size} channels × ${health.sequence_length} cycles` },
+      input,
+      { name: 'Transformer encoder', param: `width ${s.hidden_size} · ${s.num_layers} layers · ${s.heads ?? 4} heads`, highlight: true },
+      { name: 'Last + mean', param: `${s.hidden_size * 2} → 1` },
+      output,
+    ]
+    : s.model_type === 'cnn_lstm'
+    ? [
+      input,
       { name: 'Conv1D + ReLU', param: '32 filters · kernel 3' },
       { name: 'MaxPool', param: `÷2 → ${Math.floor(health.sequence_length / 2)} steps` },
       { name: 'BiLSTM', param: `${s.num_layers} layers · ${s.hidden_size} per direction`, highlight: true },
@@ -152,15 +206,20 @@ function Architecture({ health }) {
       output,
     ]
     : [
-      { name: 'Input', param: `${s.input_size} channels × ${health.sequence_length} cycles` },
+      input,
       { name: 'LSTM', param: `${s.num_layers} layers · ${s.hidden_size} hidden`, highlight: true },
       { name: 'Dense', param: `${s.hidden_size} → 1` },
       output,
     ];
+  if (health.normalization === 'condition') {
+    blocks.unshift({ name: 'Normalize', param: `per operating condition (${health.features.length} raw columns)` });
+  }
   if (ens) {
     blocks.push(
-      { name: `Average × ${ens.networks}`, param: 'networks, different seeds' },
-      { name: 'Blend', param: `${ens.network_weight} × networks + ${ens.gradient_boosting_weight} × boosting`, highlight: true },
+      { name: `Average × ${ens.networks}`, param: 'networks, different seeds', highlight: !(ens.gradient_boosting_weight > 0) },
+      ...(ens.gradient_boosting_weight > 0
+        ? [{ name: 'Blend', param: `${ens.network_weight} × networks + ${ens.gradient_boosting_weight} × boosting`, highlight: true }]
+        : []),
       { name: 'Output', param: `RUL + ${Math.round(ens.range_level * 100)}% range` },
     );
   }
@@ -172,7 +231,7 @@ function Architecture({ health }) {
           <div className="card-sub">
             {health.n_parameters.toLocaleString('en-US')} parameters · trained on {health.training_datasets.join(' + ')} ·{' '}
             {ens
-              ? `${ens.networks} networks (seeds ${ens.seeds?.join(', ') ?? '—'}) + gradient boosting on window summaries`
+              ? `${ens.networks} networks (seeds ${ens.seeds?.join(', ') ?? '—'})${ens.gradient_boosting_weight > 0 ? ' + gradient boosting on window summaries' : ', averaged'}`
               : `checkpoint epoch ${health.checkpoint.epoch ?? '—'}, seed ${health.checkpoint.seed ?? '—'}`}
           </div>
         </div>
@@ -192,10 +251,12 @@ function Architecture({ health }) {
         <div className="note">
           <span className="mono" style={{ color: '#93C5FD' }}>Loss:</span> NASA score (late predictions penalized exponentially more than early ones) ·{' '}
           <span className="mono" style={{ color: '#93C5FD' }}>Labels:</span> RUL capped at 125 ·{' '}
-          <span className="mono" style={{ color: '#93C5FD' }}>Split:</span> 80/20 by engine
+          <span className="mono" style={{ color: '#93C5FD' }}>Split:</span> by engine, within each dataset: 80% training,
+          10% validation, 10% calibration
           {ens && <>
-            {' · '}<span className="mono" style={{ color: '#93C5FD' }}>Range:</span> per band of predicted RUL, the 10th–90th
-            percentile of validation errors against the true (uncapped) remaining life; open-ended at 100+ cycles
+            {' · '}<span className="mono" style={{ color: '#93C5FD' }}>Range:</span> per band of predicted RUL and level of
+            model disagreement, the 10th–90th percentile of calibration errors against the true (uncapped) remaining life;
+            open-ended at 100+ cycles
           </>}
         </div>
       </div>
@@ -203,8 +264,8 @@ function Architecture({ health }) {
   );
 }
 
-export default function Reports() {
-  const metrics = useApi('/metrics');
+export default function Reports({ dataset: selected }) {
+  const metrics = useApi(withDataset('/metrics', selected));
   const health = useApi('/health');
   if (metrics.loading) return <Loading label="Loading evaluation…" />;
   if (metrics.error) return <ApiError message={metrics.error} />;
@@ -236,6 +297,12 @@ export default function Reports() {
       {metrics.data.ensemble && ens && (
         <div style={{ marginBottom: 16 }}>
           <EnsembleTable report={metrics.data.ensemble} networks={ens.networks} />
+        </div>
+      )}
+
+      {metrics.data.ensemble?.test_by_model_disagreement && (
+        <div style={{ marginBottom: 16 }}>
+          <RangeTable report={metrics.data.ensemble} level={Math.round((ens?.range_level ?? 0.8) * 100)} />
         </div>
       )}
 

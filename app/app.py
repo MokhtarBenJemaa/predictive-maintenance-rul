@@ -44,22 +44,24 @@ st.title("🛫 AI Engine Predictive Maintenance")
 try:
     with st.spinner("Loading the model..."):
         predictor, config = load_predictor()
-    model_name = "CNN-BiLSTM" if predictor.spec["model_type"] == "cnn_lstm" else "LSTM"
+    model_name = {"cnn_lstm": "CNN-BiLSTM", "transformer": "Transformer"}.get(predictor.spec["model_type"], "LSTM")
     if hasattr(predictor, "describe"):
-        n_networks = predictor.describe()["networks"]
-        st.markdown(f"{n_networks} {model_name} networks and a gradient-boosting model read the last {predictor.seq_len} "
-                    "cycles of an engine's sensor history and predict how many flight cycles remain before failure, "
-                    "with a range calibrated on validation engines.")
+        d = predictor.describe()
+        parts = f"{d['networks']} {model_name} networks" + (" and a gradient-boosting model" if d["gradient_boosting_weight"] > 0 else "")
+        st.markdown(f"{parts} read the last {predictor.seq_len} cycles of an engine's sensor history and predict how many "
+                    "flight cycles remain before failure, with a range calibrated on held-out engines.")
     else:
         st.markdown(f"The {model_name} network reads the last {predictor.seq_len} cycles of an engine's sensor history "
                     "and predicts how many flight cycles remain before failure.")
     st.divider()
-    with st.spinner("Scoring the test engines..."):
-        dataset = config['data']['dataset_name']
-        fleet, official, test_df = load_fleet(dataset, config['data']['rul_max_cap'])
 
     # --- Sidebar Controls ---
     st.sidebar.header("Engine selection")
+    datasets = ["FD001", "FD002", "FD003", "FD004"]
+    dataset = st.sidebar.selectbox("Test set:", datasets, index=datasets.index(config['data']['dataset_name']),
+                                   help="FD001/FD003: one operating condition. FD002/FD004: six. FD003/FD004: two fault modes.")
+    with st.spinner("Scoring the test engines..."):
+        fleet, official, test_df = load_fleet(dataset, config['data']['rul_max_cap'])
     st.sidebar.markdown(f"Pick an engine from the NASA {dataset} holdout test set (never seen in training):")
     selected_engine = st.sidebar.selectbox("Engine Unit ID:", fleet['unit'].tolist())
     st.sidebar.divider()
@@ -111,9 +113,9 @@ try:
     }, index=unit_df['cycles'].to_numpy()))
 
     # --- Render: sensors ---
-    st.subheader("📊 Sensor telemetry (normalized 0–1, last 40 cycles)")
+    st.subheader("📊 Sensor telemetry as the model sees it (normalized, last 40 cycles)")
     plot_sensors = ['sensor_11', 'sensor_14', 'sensor_15']
-    scaled = pd.DataFrame(predictor.scale(unit_df[predictor.features]), columns=predictor.features, index=unit_df['cycles'].to_numpy())
+    scaled = pd.DataFrame(predictor.scale(unit_df[predictor.features]), columns=predictor.input_names, index=unit_df['cycles'].to_numpy())
     st.line_chart(scaled[plot_sensors].tail(40))
 
 except Exception as e:

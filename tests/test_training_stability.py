@@ -11,7 +11,7 @@ from inference import Predictor
 from models import build_model
 
 
-@pytest.mark.parametrize("model_type", ["cnn_lstm", "lstm"])
+@pytest.mark.parametrize("model_type", ["cnn_lstm", "lstm", "transformer"])
 def test_output_scaling_lives_in_the_spec_not_the_weights(model_type):
     torch.manual_seed(0)
     plain = build_model(model_type, 17, hidden_size=16, num_layers=1)
@@ -65,5 +65,5 @@ def test_collapsed_run_is_restarted_from_fresh_weights(tmp_path, monkeypatch):
 
     # the collapsed attempt's checkpoint was replaced by a real, strictly loadable network
     predictor = Predictor(os.path.join(tmp_path, "best_model.pth"), os.path.join(tmp_path, "scaler.pkl"))
-    window = np.random.default_rng(0).random((5, predictor.seq_len, len(predictor.features)), dtype=np.float32)
+    window = np.random.default_rng(0).random((5, predictor.seq_len, len(predictor.input_names)), dtype=np.float32)
     assert np.std(predictor.predict_windows(window)) > 0

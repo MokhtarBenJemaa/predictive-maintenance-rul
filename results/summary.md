@@ -1,16 +1,16 @@
 # Experiment summary
 
-Mean ± standard deviation over seeds. **Validation** (test-like windows from held-out training engines) is the only
-thing used to choose a model; FD001/FD003 test columns are reported for information. NASA = total NASA score
-over the 100 test engines (lower is better). Capped = true test RUL capped at 125 (common in papers).
+Mean ± standard deviation over seeds; all runs share one engine split. **Validation** (test-like windows from
+held-out training engines of all four datasets) is the only thing used to choose a model; the test columns are
+reported for information. NASA = total NASA score over each test set's engines (lower is better).
 
-| Config | Seeds | Val NASA/sample | Val RMSE | FD001 RMSE | FD001 MAE | FD001 NASA | FD001 RMSE (capped) | FD003 RMSE | FD003 NASA |
-|---|---|---|---|---|---|---|---|---|---|
-| lstm_w40_h64 **(selected)** | 5 | 1.890 ± 0.039 | 11.70 ± 0.29 | 14.45 ± 0.22 | 10.15 ± 0.27 | 294 ± 27 | 12.83 ± 0.22 | 14.13 ± 0.43 | 306 ± 44 |
-| cnn_lstm_w50_h64 | 3 | 1.960 ± 0.087 | 11.99 ± 0.27 | 15.93 ± 0.87 | 11.48 ± 0.62 | 355 ± 34 | 14.53 ± 0.81 | 14.75 ± 0.78 | 376 ± 100 |
-| cnn_lstm_w40_h64 | 3 | 2.065 ± 0.101 | 12.34 ± 0.51 | 14.86 ± 0.14 | 10.68 ± 0.06 | 306 ± 18 | 13.22 ± 0.30 | 14.77 ± 0.26 | 318 ± 22 |
-| cnn_lstm_w40_h32 | 3 | 2.094 ± 0.125 | 12.21 ± 0.50 | 14.65 ± 0.35 | 10.13 ± 0.42 | 314 ± 13 | 13.06 ± 0.29 | 14.68 ± 0.76 | 332 ± 89 |
-| cnn_lstm_w40_h128 | 3 | 2.122 ± 0.232 | 12.29 ± 0.49 | 14.63 ± 0.50 | 10.12 ± 0.15 | 319 ± 21 | 13.06 ± 0.46 | 14.57 ± 0.68 | 327 ± 40 |
-| baseline_gbm | 3 | 2.295 ± 0.328 | 11.86 ± 0.35 | 13.67 ± 0.22 | 10.05 ± 0.27 | 303 ± 32 | 12.50 ± 0.25 | 12.85 ± 0.56 | 262 ± 25 |
-| cnn_lstm_w30_h64 | 3 | 2.379 ± 0.338 | 12.53 ± 0.45 | 14.40 ± 0.06 | 10.27 ± 0.22 | 292 ± 7 | 12.72 ± 0.14 | 14.48 ± 0.73 | 336 ± 33 |
-| baseline_mean_rul | 3 | 265.171 ± 31.148 | 42.00 ± 1.37 | 42.25 ± 0.06 | 35.95 ± 0.01 | 23718 ± 746 | 41.01 ± 0.07 | 42.13 ± 0.06 | 22268 ± 683 |
+| Config | Seeds | Val NASA/sample | Val RMSE | FD001 RMSE | FD002 RMSE | FD003 RMSE | FD004 RMSE | FD001 NASA | FD002 NASA | FD003 NASA | FD004 NASA |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| transformer_w40_d128 **(selected)** | 5 | 2.470 ± 0.102 | 12.76 ± 0.34 | 13.53 ± 0.37 | 25.79 ± 0.51 | 14.31 ± 0.57 | 26.49 ± 0.82 | 291 ± 11 | 6270 ± 837 | 321 ± 45 | 5209 ± 1076 |
+| transformer_w40_d64 | 3 | 2.550 ± 0.187 | 12.58 ± 0.23 | 13.41 ± 0.19 | 25.85 ± 0.86 | 14.13 ± 0.62 | 25.59 ± 0.26 | 302 ± 10 | 6507 ± 1006 | 336 ± 69 | 4317 ± 121 |
+| lstm_w40_h128 | 3 | 2.721 ± 0.024 | 13.83 ± 0.39 | 14.23 ± 0.79 | 27.36 ± 0.59 | 15.80 ± 0.91 | 27.57 ± 0.31 | 270 ± 38 | 9458 ± 2671 | 386 ± 70 | 5423 ± 862 |
+| baseline_gbm | 3 | 2.727 ± 0.060 | 13.13 ± 0.07 | 13.02 ± 0.25 | 24.83 ± 0.13 | 12.95 ± 0.16 | 27.19 ± 0.04 | 262 ± 15 | 4711 ± 256 | 257 ± 11 | 6783 ± 288 |
+| lstm_w40_h64 | 3 | 2.813 ± 0.182 | 13.45 ± 0.51 | 13.92 ± 0.33 | 26.90 ± 0.21 | 15.08 ± 1.29 | 27.35 ± 0.71 | 277 ± 10 | 8680 ± 1784 | 349 ± 67 | 6252 ± 1218 |
+| cnn_lstm_w40_h64 | 3 | 2.999 ± 0.043 | 14.14 ± 0.40 | 14.50 ± 0.23 | 26.84 ± 0.59 | 15.53 ± 0.74 | 28.21 ± 0.20 | 295 ± 7 | 7563 ± 1229 | 463 ± 150 | 6706 ± 1192 |
+| lstm_w30_h64 | 3 | 3.145 ± 0.104 | 14.21 ± 0.22 | 14.11 ± 0.34 | 27.86 ± 0.58 | 14.21 ± 0.21 | 27.65 ± 0.43 | 271 ± 8 | 12248 ± 2203 | 297 ± 18 | 5872 ± 102 |
+| baseline_mean_rul | 3 | 215.263 ± 0.000 | 42.35 ± 0.00 | 42.13 ± 0.00 | 53.79 ± 0.00 | 42.00 ± 0.00 | 54.68 ± 0.00 | 22147 ± 0 | 127948 ± 0 | 20831 ± 0 | 115330 ± 0 |

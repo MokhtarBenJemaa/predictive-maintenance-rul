@@ -59,6 +59,10 @@ ENS.metrics = {
       single_network: { val_nasa_mean: 1.85, val_rmse: 12.1 }, network_average: { val_nasa_mean: 1.79, val_rmse: 11.8 },
       gradient_boosting: { val_nasa_mean: 2.12, val_rmse: 11.9 }, ensemble: { val_nasa_mean: 1.71, val_rmse: 11.4 },
     },
+    test_by_model_disagreement: {
+      low: { engines: 236, range: { coverage: 0.84, open_ended_pct: 40, mean_closed_width: 14.2 }, range_band_only: { coverage: 0.9, open_ended_pct: 40, mean_closed_width: 22.0 } },
+      high: { engines: 236, range: { coverage: 0.77, open_ended_pct: 30, mean_closed_width: 38.5 }, range_band_only: { coverage: 0.66, open_ended_pct: 30, mean_closed_width: 25.1 } },
+    },
     test: Object.fromEntries(['FD001', 'FD003'].map((ds) => [ds, {
       single_network: brief(14.8, 340), network_average: brief(14.1, 310), gradient_boosting: brief(13.6, 333), ensemble: brief(13.5, 287.6),
     }])),
@@ -92,10 +96,11 @@ beforeEach(() => {
   window.location.hash = '';
   window.scrollTo = vi.fn();
   fetchMock = vi.fn((url, options = {}) => {
-    const path = url.replace(/^\/api/, '');
+    const [path, query = ''] = url.replace(/^\/api/, '').split('?');
+    const dataset = new URLSearchParams(query).get('dataset') ?? 'FD001';
     if (path === '/health') return respond(api().health);
-    if (path === '/fleet') return respond(api().fleet);
-    if (path === '/metrics') return respond(api().metrics);
+    if (path === '/fleet') return respond({ ...api().fleet, dataset });
+    if (path === '/metrics') return respond({ ...api().metrics, dataset });
     const m = /^\/engines\/(\d+)$/.exec(path);
     if (m) return ENGINES.some((e) => e.unit === Number(m[1])) ? respond(engineDetail(Number(m[1]))) : respond({ error: 'Unknown engine' }, 404);
     if (path === '/predict' && options.method === 'POST') {
@@ -119,7 +124,7 @@ describe('App', () => {
   it('shows real fleet counts, the alerts table and the API status', async () => {
     render(<App />);
     expect(await screen.findByText('Fleet Overview')).toBeTruthy();
-    expect(await screen.findByText('API online · FD001')).toBeTruthy();
+    expect(await screen.findByText('API online')).toBeTruthy();
     const table = screen.getByRole('table');
     // healthy engine #1 is not an alert; warning #2 and critical #3 are, most urgent first
     const rows = within(table).getAllByRole('row').slice(1);
@@ -158,7 +163,7 @@ describe('App', () => {
   it('predicts from an example engine history sent to the API', async () => {
     window.location.hash = '#/predict';
     render(<App />);
-    fireEvent.change(await screen.findByLabelText(/example: test engine/), { target: { value: '3' } });
+    fireEvent.change(await screen.findByLabelText(/test engine #/), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: /Load example/ }));
     const textarea = screen.getByLabelText('Cycle history CSV');
     await vi.waitFor(() => expect(textarea.value.split('\n')).toHaveLength(6)); // header + 5 cycles
@@ -230,7 +235,7 @@ describe('App with the deployed ensemble', () => {
     expect(screen.getByText('ensemble networks')).toBeTruthy();
     expect(screen.getByText('What the Ensemble Adds')).toBeTruthy();
     expect(screen.getByText('Ensemble (deployed)')).toBeTruthy();
-    expect(screen.getAllByText('288')).toHaveLength(2); // ensemble NASA score on FD001 and FD003
+    expect(screen.getAllByText('13.50')).toHaveLength(2); // ensemble RMSE on FD001 and FD003
     expect(await screen.findByText('Average × 5')).toBeTruthy();
     expect(screen.getByText('0.6 × networks + 0.4 × boosting')).toBeTruthy();
   });
@@ -238,7 +243,7 @@ describe('App with the deployed ensemble', () => {
   it('returns the range with a prediction', async () => {
     window.location.hash = '#/predict';
     render(<App />);
-    fireEvent.change(await screen.findByLabelText(/example: test engine/), { target: { value: '2' } });
+    fireEvent.change(await screen.findByLabelText(/test engine #/), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: /Load example/ }));
     const textarea = screen.getByLabelText('Cycle history CSV');
     await vi.waitFor(() => expect(textarea.value.split('\n')).toHaveLength(6));
@@ -246,5 +251,33 @@ describe('App with the deployed ensemble', () => {
     expect(await screen.findByText('29–55')).toBeTruthy();
     expect(screen.getByText(/Plan an inspection within 29 cycles/)).toBeTruthy();
     expect(screen.getByText(/5 × LSTM/)).toBeTruthy();
+  });
+});
+
+describe('App across the four test sets', () => {
+  it('switches test set from the navbar and keeps it in the URL', async () => {
+    render(<App />);
+    expect(await screen.findByText('Fleet Operations · FD001')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'FD002' }));
+    expect(window.location.hash).toBe('#/dashboard?ds=FD002');
+    expect(await screen.findByText('Fleet Operations · FD002')).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([u]) => u === '/api/fleet?dataset=FD002')).toBe(true);
+    expect(screen.getByRole('button', { name: 'FD002' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('opens an engine of the chosen test set from a link', async () => {
+    window.location.hash = '#/engine/2?ds=FD004';
+    render(<App />);
+    expect(await screen.findByText('FD004 holdout test set')).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([u]) => u === '/api/engines/2?dataset=FD004')).toBe(true);
+  });
+
+  it('shows how well the range holds by test set and model disagreement', async () => {
+    ensemble = true;
+    window.location.hash = '#/reports?ds=FD003';
+    render(<App />);
+    expect(await screen.findByText('How Well the 80% Range Holds')).toBeTruthy();
+    expect(screen.getByText('Models disagree: high')).toBeTruthy();
+    expect(screen.getByText(/FD003 holdout test set/)).toBeTruthy();
   });
 });

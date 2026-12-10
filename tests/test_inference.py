@@ -8,6 +8,7 @@ import torch
 from inference import DEFAULT_MODEL_PATH, DEFAULT_SCALER_PATH, Predictor, build_window, health_status
 from metrics import nasa_score, rul_metrics
 from models import build_model
+from preprocessing import raw_columns
 from train import load_config
 
 
@@ -41,18 +42,19 @@ def test_health_status_thresholds():
 
 def test_shipped_checkpoint_loads_strictly_and_matches_its_scaler():
     p = Predictor(DEFAULT_MODEL_PATH, DEFAULT_SCALER_PATH, config=load_config())
-    assert p.scaler.n_features_in_ == len(p.features) == p.spec["input_size"]
-    out = p.predict_windows(np.zeros((2, p.seq_len, len(p.features)), dtype=np.float32))
+    assert p.scaler.n_features_in_ == len(p.features)
+    assert len(p.input_names) == p.spec["input_size"]
+    out = p.predict_windows(np.zeros((2, p.seq_len, len(p.input_names)), dtype=np.float32))
     assert out.shape == (2,) and np.all(np.isfinite(out))
 
 
 def test_checkpoint_from_other_architecture_fails_loudly(tmp_path):
     config = load_config()
-    spec = {"model_type": "cnn_lstm", "input_size": len(config["data"]["features"]), "hidden_size": 16, "num_layers": 1, "dropout": 0.0}
+    spec = {"model_type": "cnn_lstm", "input_size": 20, "hidden_size": 16, "num_layers": 1, "dropout": 0.0}
     wrong = build_model(**spec).state_dict()
     path = os.path.join(tmp_path, "wrong.pth")
     # claims to be the default architecture but carries weights of a smaller one
     torch.save({"model_state_dict": wrong, "model_spec": {**spec, "hidden_size": 64, "num_layers": 2},
-                "features": config["data"]["features"], "sequence_length": 40}, path)
+                "features": raw_columns(config["data"]), "sequence_length": 40}, path)
     with pytest.raises(RuntimeError):
         Predictor(path, DEFAULT_SCALER_PATH)

@@ -1,0 +1,167 @@
+{
+  "nn_weight": 0.6,
+  "weights_tried": {
+    "0.0": 2.1163,
+    "0.1": 1.9886,
+    "0.2": 1.886,
+    "0.3": 1.8069,
+    "0.4": 1.7483,
+    "0.5": 1.7105,
+    "0.6": 1.6927,
+    "0.7": 1.6942,
+    "0.8": 1.7133,
+    "0.9": 1.7498,
+    "1.0": 1.8053
+  },
+  "interval": {
+    "level": 0.8,
+    "edges": [
+      25,
+      50,
+      75,
+      100
+    ],
+    "lo": [
+      -2.72,
+      -4.82,
+      -12.86,
+      -19.27,
+      -12.7
+    ],
+    "hi": [
+      3.25,
+      8.77,
+      12.04,
+      30.74,
+      null
+    ],
+    "n_per_band": [
+      312,
+      269,
+      248,
+      304,
+      867
+    ]
+  },
+  "validation": {
+    "single_network": {
+      "val_nasa_mean": 1.918,
+      "val_rmse": 11.8004,
+      "val_mae": 8.2663
+    },
+    "network_average": {
+      "val_nasa_mean": 1.8053,
+      "val_rmse": 11.4708,
+      "val_mae": 7.9859
+    },
+    "gradient_boosting": {
+      "val_nasa_mean": 2.1163,
+      "val_rmse": 11.4491,
+      "val_mae": 7.8557
+    },
+    "ensemble": {
+      "val_nasa_mean": 1.6927,
+      "val_rmse": 10.8589,
+      "val_mae": 7.5271
+    },
+    "members": [
+      {
+        "val_nasa_mean": 2.0105,
+        "val_rmse": 11.9546,
+        "val_mae": 8.144
+      },
+      {
+        "val_nasa_mean": 1.9475,
+        "val_rmse": 11.6292,
+        "val_mae": 8.0176
+      },
+      {
+        "val_nasa_mean": 1.9006,
+        "val_rmse": 11.7166,
+        "val_mae": 8.119
+      },
+      {
+        "val_nasa_mean": 1.7949,
+        "val_rmse": 11.8313,
+        "val_mae": 8.5546
+      },
+      {
+        "val_nasa_mean": 1.9366,
+        "val_rmse": 11.8701,
+        "val_mae": 8.4962
+      }
+    ]
+  },
+  "test": {
+    "FD001": {
+      "ensemble": {
+        "rmse": 13.381,
+        "mae": 9.231,
+        "nasa": 266.679,
+        "bias": -1.51,
+        "within_10_pct": 67.0,
+        "rmse_capped": 11.86,
+        "range_coverage": 0.82,
+        "range_coverage_capped_truth": 0.82,
+        "open_ended_pct": 37.0,
+        "mean_closed_range_width": 25.5
+      },
+      "single_network": {
+        "rmse": 14.556,
+        "mae": 10.0864,
+        "nasa": 304.7712,
+        "bias": -3.2644,
+        "within_10_pct": 66.6
+      },
+      "network_average": {
+        "rmse": 14.307,
+        "mae": 9.826,
+        "nasa": 291.11,
+        "bias": -3.265,
+        "within_10_pct": 67.0
+      },
+      "gradient_boosting": {
+        "rmse": 13.611,
+        "mae": 10.165,
+        "nasa": 333.112,
+        "bias": 1.122,
+        "within_10_pct": 62.0
+      }
+    },
+    "FD003": {
+      "ensemble": {
+        "rmse": 12.543,
+        "mae": 8.931,
+        "nasa": 231.28,
+        "bias": -1.117,
+        "within_10_pct": 66.0,
+        "rmse_capped": 10.624,
+        "range_coverage": 0.82,
+        "range_coverage_capped_truth": 0.82,
+        "open_ended_pct": 39.0,
+        "mean_closed_range_width": 21.9
+      },
+      "single_network": {
+        "rmse": 14.0396,
+        "mae": 9.9518,
+        "nasa": 286.2894,
+        "bias": -2.2894,
+        "within_10_pct": 64.2
+      },
+      "network_average": {
+        "rmse": 13.701,
+        "mae": 9.584,
+        "nasa": 265.112,
+        "bias": -2.289,
+        "within_10_pct": 65.0
+      },
+      "gradient_boosting": {
+        "rmse": 12.316,
+        "mae": 9.04,
+        "nasa": 242.752,
+        "bias": 0.641,
+        "within_10_pct": 60.0
+      }
+    }
+  }
+}

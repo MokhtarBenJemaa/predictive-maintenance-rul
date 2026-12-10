@@ -2,9 +2,12 @@
 Seed + hyper-parameter study.
 
 Trains every configuration in GRID with several seeds (in parallel), scores each run on its
-test-like validation set (the ONLY thing used to choose a model) and on the FD001/FD003 holdout
-test sets (reported, never used for choosing), then writes results/experiments.csv and
-results/summary.md.
+test-like validation set (the ONLY thing used to choose a model) and on the four holdout test sets
+(reported, never used for choosing), then writes results/experiments.csv and results/summary.md.
+
+Every run uses the same engine split (config system.seed); seeds change only the initial weights
+and batch order. Configurations are therefore compared on the same validation engines, and the
+chosen configuration's five runs are the deployed ensemble's networks (src/ensemble.py).
 
     python src/experiments.py              # run the study (resumable: finished runs are skipped)
     python src/experiments.py --finalize   # ship the best run (chosen on validation) to models/
@@ -31,16 +34,19 @@ BASELINES_CSV = os.path.join(RESULTS_DIR, "baselines.csv")
 
 # name -> overrides of config.yaml (dotted keys)
 GRID = {
-    "cnn_lstm_w40_h64": {"training.model_type": "cnn_lstm", "data.sequence_length": 40, "training.hidden_size": 64},
-    "cnn_lstm_w30_h64": {"training.model_type": "cnn_lstm", "data.sequence_length": 30, "training.hidden_size": 64},
-    "cnn_lstm_w50_h64": {"training.model_type": "cnn_lstm", "data.sequence_length": 50, "training.hidden_size": 64},
-    "cnn_lstm_w40_h32": {"training.model_type": "cnn_lstm", "data.sequence_length": 40, "training.hidden_size": 32},
-    "cnn_lstm_w40_h128": {"training.model_type": "cnn_lstm", "data.sequence_length": 40, "training.hidden_size": 128},
-    "lstm_w40_h64": {"training.model_type": "lstm", "data.sequence_length": 40, "training.hidden_size": 64},
+    "lstm_w40_h64": {"training.model_type": "lstm", "data.sequence_length": 40, "training.hidden_size": 64, "training.learning_rate": 0.001},
+    "lstm_w30_h64": {"training.model_type": "lstm", "data.sequence_length": 30, "training.hidden_size": 64, "training.learning_rate": 0.001},
+    "lstm_w40_h128": {"training.model_type": "lstm", "data.sequence_length": 40, "training.hidden_size": 128, "training.learning_rate": 0.001},
+    "cnn_lstm_w40_h64": {"training.model_type": "cnn_lstm", "data.sequence_length": 40, "training.hidden_size": 64, "training.learning_rate": 0.001},
+    "transformer_w40_d64": {"training.model_type": "transformer", "data.sequence_length": 40, "training.hidden_size": 64,
+                            "training.learning_rate": 0.0005},
+    "transformer_w40_d128": {"training.model_type": "transformer", "data.sequence_length": 40, "training.hidden_size": 128,
+                             "training.learning_rate": 0.0005},
 }
 SEEDS = [42, 43, 44]
 EXTRA_SEEDS_FOR_BEST = [45, 46]
-METRICS = ["val_nasa_mean", "val_rmse", "FD001_rmse", "FD001_mae", "FD001_nasa", "FD001_rmse_capped", "FD003_rmse", "FD003_nasa"]
+TEST_SETS = ["FD001", "FD002", "FD003", "FD004"]
+METRICS = ["val_nasa_mean", "val_rmse"] + [f"{ds}_{m}" for ds in TEST_SETS for m in ("rmse", "mae", "nasa", "rmse_capped")]
 
 
 def with_overrides(config, overrides):
@@ -51,16 +57,21 @@ def with_overrides(config, overrides):
     return config
 
 
+def run_dir(name, seed):
+    return os.path.join(RUNS_DIR, name, f"seed{seed}")
+
+
 def run_one(name, seed, threads):
     torch.set_num_threads(threads)
-    config = with_overrides(load_config(), GRID[name])
-    out_dir = os.path.join(RUNS_DIR, name, f"seed{seed}")
-    summary = train_pipeline(config, out_dir=out_dir, seed=seed, verbose=False)
+    base = load_config()
+    config = with_overrides(base, GRID[name])
+    out_dir = run_dir(name, seed)
+    summary = train_pipeline(config, out_dir=out_dir, seed=seed, split_seed=base["system"]["seed"], verbose=False)
 
     predictor = Predictor(os.path.join(out_dir, "best_model.pth"), os.path.join(out_dir, "scaler.pkl"))
     row = {"config": name, "seed": seed, **{k: summary[k] for k in ("val_nasa_mean", "val_rmse", "val_mae", "best_epoch", "epochs_run",
                                                          "restarts", "collapsed", "train_seconds")}}
-    for ds in ("FD001", "FD003"):
+    for ds in TEST_SETS:
         _, official, capped = evaluate_predictor(predictor, ds, config["data"]["rul_max_cap"])
         row.update({f"{ds}_rmse": official["rmse"], f"{ds}_mae": official["mae"], f"{ds}_nasa": official["nasa"],
                     f"{ds}_bias": official["bias"], f"{ds}_rmse_capped": capped["rmse"]})
@@ -80,7 +91,7 @@ def run_jobs(jobs, workers, threads):
             # append immediately so an interrupted study keeps its finished runs
             pd.DataFrame([row]).to_csv(RESULTS_CSV, mode="a", header=not os.path.exists(RESULTS_CSV), index=False)
             print(f"done {row['config']:20s} seed {row['seed']} | val NASA/sample {row['val_nasa_mean']:.3f} "
-                  f"| FD001 RMSE {row['FD001_rmse']:.2f} | restarts {row['restarts']}"
+                  f"| test RMSE " + " ".join(f"{row[f'{ds}_rmse']:.2f}" for ds in TEST_SETS) + f" | restarts {row['restarts']}"
                   f"{' (STILL COLLAPSED)' if row['collapsed'] else ''} | {row['train_seconds']:.0f}s", flush=True)
 
 
@@ -110,19 +121,20 @@ def write_summary(results):
     lines = [
         "# Experiment summary",
         "",
-        "Mean ± standard deviation over seeds. **Validation** (test-like windows from held-out training engines) is the only",
-        "thing used to choose a model; FD001/FD003 test columns are reported for information. NASA = total NASA score",
-        "over the 100 test engines (lower is better). Capped = true test RUL capped at 125 (common in papers).",
+        "Mean ± standard deviation over seeds; all runs share one engine split. **Validation** (test-like windows from",
+        "held-out training engines of all four datasets) is the only thing used to choose a model; the test columns are",
+        "reported for information. NASA = total NASA score over each test set's engines (lower is better).",
         "",
-        "| Config | Seeds | Val NASA/sample | Val RMSE | FD001 RMSE | FD001 MAE | FD001 NASA | FD001 RMSE (capped) | FD003 RMSE | FD003 NASA |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Config | Seeds | Val NASA/sample | Val RMSE | " + " | ".join(f"{ds} RMSE" for ds in TEST_SETS) + " | "
+        + " | ".join(f"{ds} NASA" for ds in TEST_SETS) + " |",
+        "|---|---|---|---|" + "---|" * (2 * len(TEST_SETS)),
     ]
     for cfg in order:
         mark = " **(selected)**" if cfg == chosen else ""
         lines.append(
-            f"| {cfg}{mark} | {n[cfg]} | {fmt(cfg, 'val_nasa_mean', 3)} | {fmt(cfg, 'val_rmse', 2)} | {fmt(cfg, 'FD001_rmse', 2)} | "
-            f"{fmt(cfg, 'FD001_mae', 2)} | {fmt(cfg, 'FD001_nasa', 0)} | {fmt(cfg, 'FD001_rmse_capped', 2)} | "
-            f"{fmt(cfg, 'FD003_rmse', 2)} | {fmt(cfg, 'FD003_nasa', 0)} |"
+            f"| {cfg}{mark} | {n[cfg]} | {fmt(cfg, 'val_nasa_mean', 3)} | {fmt(cfg, 'val_rmse', 2)} | "
+            + " | ".join(fmt(cfg, f"{ds}_rmse", 2) for ds in TEST_SETS) + " | "
+            + " | ".join(fmt(cfg, f"{ds}_nasa", 0) for ds in TEST_SETS) + " |"
         )
     with open(os.path.join(RESULTS_DIR, "summary.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
@@ -147,7 +159,7 @@ def finalize():
     chosen = best_config(results)
     runs = results[results["config"] == chosen].sort_values("val_nasa_mean")
     best = runs.iloc[0]  # best seed of the chosen config, again by validation only
-    src = os.path.join(RUNS_DIR, chosen, f"seed{int(best['seed'])}")
+    src = run_dir(chosen, int(best["seed"]))
     for fname in ("best_model.pth", "scaler.pkl"):
         shutil.copy2(os.path.join(src, fname), os.path.join(ROOT, "models", fname))
     update_config_file(GRID[chosen])
@@ -162,8 +174,9 @@ def finalize():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--workers", type=int, default=3, help="parallel training processes")
-    parser.add_argument("--threads", type=int, default=4, help="torch threads per process")
+    gpu = torch.cuda.is_available()
+    parser.add_argument("--workers", type=int, default=2 if gpu else 3, help="parallel training processes (they share the GPU)")
+    parser.add_argument("--threads", type=int, default=2 if gpu else 4, help="torch CPU threads per process")
     parser.add_argument("--finalize", action="store_true", help="copy the best run to models/ and update config.yaml")
     args = parser.parse_args()
 

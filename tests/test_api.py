@@ -1,4 +1,5 @@
 import math
+import os
 
 import pytest
 
@@ -23,7 +24,9 @@ def history(client):
 def test_health_describes_the_model(client):
     body = client.get("/api/health").get_json()
     assert body["status"] == "ok"
-    assert body["model"]["input_size"] == len(body["features"]) == 17
+    # raw columns: 3 operating settings + 14 sensors; model inputs: 14 normalized sensors + 6 condition codes
+    assert len(body["features"]) == 17 and body["model"]["input_size"] == 20
+    assert body["datasets"] == ["FD001", "FD002", "FD003", "FD004"] and body["normalization"] == "condition"
     assert body["sequence_length"] > 0 and body["n_parameters"] > 0
 
 
@@ -95,6 +98,22 @@ def test_unknown_engine_is_404(client):
     assert client.get("/api/engines/999").status_code == 404
 
 
+@pytest.mark.parametrize("dataset, engines", [("FD002", 259), ("FD004", 248)])
+def test_every_test_set_is_served(client, dataset, engines):
+    fleet = client.get(f"/api/fleet?dataset={dataset}").get_json()
+    assert fleet["dataset"] == dataset and len(fleet["engines"]) == engines
+    detail = client.get(f"/api/engines/1?dataset={dataset}").get_json()
+    assert detail["dataset"] == dataset and len(detail["trajectory"]) == detail["n_cycles"]
+    assert detail["trajectory"][-1]["true_rul"] == fleet["engines"][0]["true_rul"]
+    metrics = client.get(f"/api/metrics?dataset={dataset.lower()}").get_json()
+    assert metrics["dataset"] == dataset and metrics["official"]["n"] == engines
+
+
+def test_unknown_dataset_is_400(client):
+    assert client.get("/api/fleet?dataset=FD005").status_code == 400
+    assert client.get("/api/engines/1?dataset=abc").status_code == 400
+
+
 def test_the_ensemble_serves_a_range_everywhere(client, history):
     health = client.get("/api/health").get_json()
     assert health["ensemble"]["networks"] >= 2
@@ -114,3 +133,9 @@ def test_a_single_checkpoint_serves_no_range():
     assert single.get("/api/health").get_json()["ensemble"] is None
     assert "rul_low" not in single.get("/api/fleet").get_json()["engines"][0]
     assert single.get("/api/metrics").get_json()["range"] is None
+
+
+def test_csv_template_lists_exactly_the_columns_the_api_needs(client):
+    with open(os.path.join(api.ROOT, "aircraft_telemetry_template.csv"), encoding="utf-8") as f:
+        header = f.readline().strip().split(",")
+    assert header == client.get("/api/health").get_json()["features"]

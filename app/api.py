@@ -3,10 +3,10 @@ Flask REST API serving the trained RUL model.
 
     python app/api.py          # http://localhost:5000
 
-Endpoints (all JSON):
-    GET  /api/health                 model + config info
+Endpoints (all JSON). The views of a holdout test set take ?dataset=FD001..FD004 (default: config dataset_name):
+    GET  /api/health                 model + config info, available test sets
     POST /api/predict                RUL (and its range) from an engine's recent sensor history
-    GET  /api/fleet                  prediction for every engine of the holdout test set
+    GET  /api/fleet                  prediction for every engine of a holdout test set
     GET  /api/engines/<unit>         one test engine: sensor history + prediction over time
     GET  /api/metrics                test-set accuracy, error distribution, benchmark table
 """
@@ -26,6 +26,7 @@ from evaluate import evaluate_predictor, load_test_set  # noqa: E402
 from train import DEFAULT_CONFIG, load_config  # noqa: E402
 
 MAX_CYCLES = 1000  # refuse absurdly large payloads
+DATASETS = ["FD001", "FD002", "FD003", "FD004"]
 
 
 def _benchmark_rows():
@@ -35,7 +36,8 @@ def _benchmark_rows():
     if not frames:
         return []
     df = pd.concat(frames, ignore_index=True)
-    cols = ["val_nasa_mean", "val_rmse", "FD001_rmse", "FD001_mae", "FD001_nasa", "FD003_rmse"]
+    cols = [c for c in ["val_nasa_mean", "val_rmse"] + [f"{ds}_{m}" for ds in DATASETS for m in ("rmse", "mae", "nasa")]
+            if c in df.columns]
     # same order as model selection: validation NASA score, never the test set
     agg = df.groupby("config")[cols].agg(["mean", "std"]).sort_values(("val_nasa_mean", "mean"))
     seeds = df.groupby("config")["seed"].count()
@@ -43,7 +45,7 @@ def _benchmark_rows():
     for cfg, r in agg.iterrows():
         row = {"config": cfg, "seeds": int(seeds[cfg])}
         for c in cols:
-            row[c] = round(float(r[(c, "mean")]), 6)
+            row[c] = None if pd.isna(r[(c, "mean")]) else round(float(r[(c, "mean")]), 6)
             row[f"{c}_std"] = None if pd.isna(r[(c, "std")]) else round(float(r[(c, "std")]), 6)
         rows.append(row)
     return rows
@@ -56,7 +58,7 @@ def _ensemble_report():
         return None
     with open(path, encoding="utf-8") as f:
         report = json.load(f)
-    return {k: report[k] for k in ("nn_weight", "validation", "test") if k in report}
+    return {k: report[k] for k in ("config", "nn_weight", "validation", "test", "test_by_model_disagreement") if k in report}
 
 
 def _selected_config():
@@ -73,38 +75,49 @@ def _range(low, high):
             "rul_high": int(round(float(high))) if np.isfinite(high) else None}
 
 
-def create_app(model_path=None, scaler_path=DEFAULT_SCALER_PATH, config_path=DEFAULT_CONFIG):
+def create_app(model_path=None, scaler_path=DEFAULT_SCALER_PATH, config_path=DEFAULT_CONFIG, device="cpu"):
     """Serves the deployed model (the ensemble when built), or the checkpoint at model_path if given."""
     config = load_config(config_path)
-    predictor = load_deployed_predictor(config) if model_path is None else Predictor(model_path, scaler_path, config=config)
-    has_range = predictor.interval_for(np.zeros(1)) is not None  # the ensemble has a calibrated RUL range
-    dataset = config["data"]["dataset_name"]
+    predictor = (load_deployed_predictor(config, device=device) if model_path is None
+                 else Predictor(model_path, scaler_path, config=config, device=device))
+    default_dataset = config["data"]["dataset_name"]
     rul_cap = config["data"]["rul_max_cap"]
+    sets, trajectories = {}, {}
 
-    # Pre-compute the holdout test set once: these are the engines the dashboard shows.
-    test_df, true_rul = load_test_set(dataset)
-    fleet, official, capped = evaluate_predictor(predictor, dataset, rul_cap)
-    trajectory_cache = {}
+    def test_set(ds):
+        """A holdout test set scored once, on first use: these are the engines the dashboard shows."""
+        if ds not in sets:
+            test_df, true_rul = load_test_set(ds)
+            fleet, official, capped = evaluate_predictor(predictor, ds, rul_cap)
+            sets[ds] = {"test_df": test_df, "true_rul": true_rul, "fleet": fleet, "official": official, "capped": capped}
+        return sets[ds]
+
+    def requested_dataset():
+        ds = request.args.get("dataset", default_dataset).upper()
+        return ds if ds in DATASETS else None
+
+    def bad_dataset():
+        return jsonify({"error": f"Unknown dataset; expected one of {DATASETS}"}), 400
 
     app = Flask(__name__)
     CORS(app)  # the Vite dev server proxies /api, but allow direct calls too
 
-    def engine_summary(row):
+    def engine_summary(row, official):
         rul = max(0, int(round(row.predicted_rul)))
         return {
             "unit": int(row.unit),
             "n_cycles": int(row.n_cycles),
             "predicted_rul": rul,
-            **(_range(row.rul_low, row.rul_high) if has_range else {}),
+            **(_range(row.rul_low, row.rul_high) if predictor.has_range else {}),
             "true_rul": int(row.true_rul),
             "error": round(float(row.predicted_rul - row.true_rul), 1),
             "status": health_status(rul),
             "typical_error": round(official["mae"], 1),
         }
 
-    def range_report():
+    def range_report(fleet):
         """How often the true RUL of the test engines falls inside the predicted range."""
-        if not has_range:
+        if not predictor.has_range:
             return None
         truth, low, high = fleet["true_rul"], fleet["rul_low"], fleet["rul_high"]
         closed = np.isfinite(high)
@@ -124,8 +137,10 @@ def create_app(model_path=None, scaler_path=DEFAULT_SCALER_PATH, config_path=DEF
             "sequence_length": predictor.seq_len,
             "n_parameters": predictor.n_parameters,
             "ensemble": predictor.describe() if hasattr(predictor, "describe") else None,
-            "dataset": dataset,
-            "training_datasets": [dataset] + list(config["data"].get("extra_datasets", [])),
+            "dataset": default_dataset,
+            "datasets": DATASETS,
+            "training_datasets": [default_dataset] + list(config["data"].get("extra_datasets", [])),
+            "normalization": config["data"].get("normalization", "minmax"),
             "thresholds": {"critical": 30, "warning": 60},
             "checkpoint": {k: (float(v) if isinstance(v, (int, float)) else v) for k, v in predictor.checkpoint_info.items()},
         })
@@ -153,17 +168,16 @@ def create_app(model_path=None, scaler_path=DEFAULT_SCALER_PATH, config_path=DEF
         if not np.all(np.isfinite(raw)):
             return jsonify({"error": "Feature values must be finite numbers"}), 400
 
-        pred = predictor.predict_history(raw)
+        pred, low, high = predictor.predict_history(raw, with_range=True)
         rul = max(0, int(round(pred)))
-        interval = predictor.interval_for(np.array([pred]))
         body = {
             "rul": rul,
-            **(_range(interval[0][0], interval[1][0]) if interval is not None else {}),
+            **(_range(low, high) if low is not None else {}),
             "rul_raw": round(pred, 2),
             "status": health_status(rul),
             "cycles_received": len(cycles),
             "cycles_used": min(len(cycles), predictor.seq_len),
-            "typical_error": round(official["mae"], 1),
+            "typical_error": round(test_set(default_dataset)["official"]["mae"], 1),
         }
         if len(cycles) < predictor.seq_len:
             body["warning"] = (f"Only {len(cycles)} cycle(s) given; the model reads {predictor.seq_len}. "
@@ -173,46 +187,66 @@ def create_app(model_path=None, scaler_path=DEFAULT_SCALER_PATH, config_path=DEF
 
     @app.get("/api/fleet")
     def fleet_view():
-        engines = [engine_summary(r) for r in fleet.itertuples()]
-        counts = {s: sum(e["status"] == s for e in engines) for s in ("critical", "warning", "healthy")}
-        return jsonify({"dataset": dataset, "engines": engines, "counts": counts, "typical_error": round(official["mae"], 1)})
+        ds = requested_dataset()
+        if ds is None:
+            return bad_dataset()
+        s = test_set(ds)
+        engines = [engine_summary(r, s["official"]) for r in s["fleet"].itertuples()]
+        counts = {st: sum(e["status"] == st for e in engines) for st in ("critical", "warning", "healthy")}
+        return jsonify({"dataset": ds, "engines": engines, "counts": counts, "typical_error": round(s["official"]["mae"], 1)})
 
     @app.get("/api/engines/<int:unit>")
     def engine_view(unit):
-        match = fleet[fleet["unit"] == unit]
+        ds = requested_dataset()
+        if ds is None:
+            return bad_dataset()
+        s = test_set(ds)
+        match = s["fleet"][s["fleet"]["unit"] == unit]
         if match.empty:
-            return jsonify({"error": f"Unknown engine {unit}"}), 404
+            return jsonify({"error": f"Unknown engine {unit} in {ds}"}), 404
         row = next(match.itertuples())
-        raw = test_df[test_df["unit"] == unit]
-        if unit not in trajectory_cache:
-            trajectory_cache[unit] = predictor.predict_trajectory(raw[predictor.features])
-        traj = trajectory_cache[unit]
-        interval = predictor.interval_for(traj)
+        raw = s["test_df"][s["test_df"]["unit"] == unit]
+        if (ds, unit) not in trajectories:
+            trajectories[(ds, unit)] = predictor.predict_trajectory(raw[predictor.features], with_range=True)
+        traj, low, high = trajectories[(ds, unit)]
+        # the sensors as the model reads them (normalized within each operating condition)
+        scaled = predictor.scale(raw[predictor.features])
+        inputs = {name: np.round(scaled[:, k], 3).tolist() for k, name in enumerate(predictor.input_names)
+                  if name.startswith("sensor_")}
         n = len(raw)
-        final_true = float(true_rul[unit - 1])
+        final_true = float(s["true_rul"][unit - 1])
         points = []
         # what the model would have predicted after each cycle (and its range), vs the true RUL at that cycle
         for i, (c, p) in enumerate(zip(raw["cycles"], traj)):
             point = {"cycle": int(c), "predicted_rul": round(max(0.0, float(p)), 1), "true_rul": final_true + (n - 1 - i)}
-            if interval is not None:
-                point.update(_range(interval[0][i], interval[1][i]))
+            if low is not None:
+                point.update(_range(low[i], high[i]))
             points.append(point)
         return jsonify({
-            **engine_summary(row),
+            **engine_summary(row, s["official"]),
+            "dataset": ds,
             "cycles": raw["cycles"].astype(int).tolist(),
             "trajectory": points,
             "sensors": {f: raw[f].round(4).tolist() for f in predictor.features},
+            "inputs": inputs,
         })
 
     @app.get("/api/metrics")
     def metrics_view():
+        ds = requested_dataset()
+        if ds is None:
+            return bad_dataset()
+        s = test_set(ds)
+        fleet = s["fleet"]
         errors = (fleet["predicted_rul"] - fleet["true_rul"]).to_numpy()
-        counts, edges = np.histogram(errors, bins=np.arange(-50, 55, 5))
+        # 5-cycle bins wide enough for every engine (at least -50..50)
+        lo, hi = min(-50, 5 * np.floor(errors.min() / 5)), max(50, 5 * np.ceil(errors.max() / 5))
+        counts, edges = np.histogram(errors, bins=np.arange(lo, hi + 5, 5))
         return jsonify({
-            "dataset": dataset,
-            "official": official,
-            "capped": capped,
-            "range": range_report(),
+            "dataset": ds,
+            "official": s["official"],
+            "capped": s["capped"],
+            "range": range_report(fleet),
             "rul_cap": rul_cap,
             "error_histogram": [{"from": int(a), "to": int(b), "count": int(c)} for a, b, c in zip(edges[:-1], edges[1:], counts)],
             "scatter": [{"unit": int(r.unit), "true_rul": int(r.true_rul), "predicted_rul": round(float(r.predicted_rul), 1)} for r in fleet.itertuples()],

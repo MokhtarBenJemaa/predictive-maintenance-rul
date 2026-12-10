@@ -1,17 +1,22 @@
 """
-Build the deployed ensemble: several networks + gradient boosting, with a calibrated RUL range.
+Build the deployed ensemble: the study's chosen network design (five seeds) blended with gradient
+boosting, plus a calibrated RUL range whose width depends on the engine.
 
-    python src/ensemble.py                 # train the members (resumable), then build the ensemble
-    python src/ensemble.py --build-only    # rebuild from members already trained in runs/ensemble/
+    python src/ensemble.py                 # train any missing member (resumable), then build
+    python src/ensemble.py --build-only    # build from members already trained in runs/
 
-All members share ONE engine split (config system.seed), so they share a scaler and a validation
-set that none of them trained on. Everything is chosen on that validation set only:
-  - the weight between the networks' average and gradient boosting (grid 0, 0.1, ..., 1),
-  - the RUL range: for each band of predicted RUL, the 10th and 90th percentiles of validation
-    errors (true remaining life - prediction), so about 80% of engines should fall inside the range.
+The members are the five runs (seeds 42-46) of the configuration experiments.py chose on validation
+(results/selected_model.json). They were all trained on one engine split (config system.seed), so
+they share a scaler, and none of them trained on the validation or calibration engines.
+
+On the calibration engines only (never used in training or early stopping):
+  - the weight between the networks' average and gradient boosting (grid 0, 0.1, ..., 1);
+  - the RUL range. Cases are grouped by predicted RUL (bands) and by how much the six models
+    disagree (terciles of the spread of their predictions). In each group, the 10th and 90th
+    percentiles of the errors give the range, so about 80% of engines should fall inside it.
     Errors use the TRUE remaining life, not the training label capped at rul_max_cap, because the
-    official score does too. In the top band (predictions of 100+ cycles) the engine still looks
-    healthy and the true life can be far beyond the cap, so that range has no upper end ("at least").
+    official answers do too. In the top band (predictions of 100+ cycles) the engine still looks
+    healthy and its true life can be far beyond the cap, so that range has no upper end.
 The holdout test sets are scored afterwards, for reporting only (results/ensemble.json).
 
 Writes models/ensemble/ (members, gbm.pkl, scaler.pkl, ensemble.json), which the API and the
@@ -22,26 +27,31 @@ import json
 import os
 import pickle
 import shutil
-from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
-import torch
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 from evaluate import evaluate_predictor, load_test_set
-from inference import DEFAULT_ENSEMBLE_DIR, ROOT, EnsemblePredictor, Predictor, build_window, window_summary
+from experiments import GRID, RESULTS_DIR, pending, run_dir, run_jobs, with_overrides
+from inference import DEFAULT_ENSEMBLE_DIR, EnsemblePredictor, Predictor, build_window, window_summary
 from metrics import rul_metrics
-from preprocessing import add_rul, create_sequences, load_and_combine_datasets, normalize_features
-from train import load_config, make_test_like_windows, split_by_unit, train_pipeline
+from train import load_config, prepare_data
 
-RUNS_DIR = os.path.join(ROOT, "runs", "ensemble")
-RESULTS_PATH = os.path.join(ROOT, "results", "ensemble.json")
+RESULTS_PATH = os.path.join(RESULTS_DIR, "ensemble.json")
+SELECTED_PATH = os.path.join(RESULTS_DIR, "selected_model.json")
 N_MEMBERS = 5
+TEST_SETS = ["FD001", "FD002", "FD003", "FD004"]
 WEIGHT_GRID = [round(w, 1) for w in np.arange(0, 1.01, 0.1)]
 INTERVAL_LEVEL = 0.8
 BAND_EDGES = [25, 50, 75, 100]  # bands of predicted RUL: <25, 25-50, 50-75, 75-100, >=100
-CALIBRATION_CUTS = 50           # test-like cuts per validation engine used to calibrate the range
-MIN_PER_BAND = 30
+SPREAD_LEVELS = 3               # terciles of model disagreement
+CALIBRATION_CUTS = 50           # test-like cuts per calibration engine
+MIN_PER_CELL = 30
+
+
+def chosen_config():
+    with open(SELECTED_PATH, encoding="utf-8") as f:
+        return json.load(f)["config"]
 
 
 def member_seeds(config):
@@ -49,144 +59,175 @@ def member_seeds(config):
     return [base + k for k in range(N_MEMBERS)]
 
 
-def member_dir(seed):
-    return os.path.join(RUNS_DIR, f"seed{seed}")
+def _quantiles(resid, level):
+    return np.quantile(resid, [(1 - level) / 2, 1 - (1 - level) / 2])
 
 
-def train_member(seed, split_seed, threads):
-    torch.set_num_threads(threads)
-    summary = train_pipeline(load_config(), out_dir=member_dir(seed), seed=seed, split_seed=split_seed, verbose=False)
-    with open(os.path.join(member_dir(seed), "summary.json"), "w", encoding="utf-8") as f:
-        json.dump({k: v for k, v in summary.items() if k != "out_dir"}, f, indent=2, default=float)
-    return summary
-
-
-def train_members(config, workers, threads):
-    split_seed = config["system"]["seed"]
-    todo = [s for s in member_seeds(config) if not os.path.exists(os.path.join(member_dir(s), "summary.json"))]
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(train_member, s, split_seed, threads): s for s in todo}
-        for fut in as_completed(futures):
-            r = fut.result()
-            print(f"member seed {r['seed']} | val NASA/sample {r['val_nasa_mean']:.3f} | restarts {r['restarts']} "
-                  f"| {r['train_seconds']:.0f}s", flush=True)
-
-
-def calibrate_interval(pred, truth, level=INTERVAL_LEVEL):
+def calibrate_interval(pred, truth, spread=None, level=INTERVAL_LEVEL, spread_levels=SPREAD_LEVELS):
     """
-    Per band of predicted RUL: the error quantiles that bracket `level` of validation cases.
-    The top band keeps only its lower end (hi = None): see the module docstring.
+    Error quantiles that bracket `level` of calibration cases, per band of predicted RUL and per
+    level of model disagreement (spread terciles). A group with fewer than MIN_PER_CELL cases uses
+    its whole band; a band that small uses all cases. The top band has no upper end (hi = None).
+    Every range contains its prediction (lo <= 0 <= hi): where the model is consistently early,
+    the 10th percentile of the error can be positive, and a range above its own prediction would
+    read as a contradiction. This only widens such ranges, on the safe side.
     """
-    resid = np.asarray(truth, dtype=np.float64) - np.asarray(pred, dtype=np.float64)
-    q = [(1 - level) / 2, 1 - (1 - level) / 2]
-    overall = np.quantile(resid, q)
+    pred, truth = np.asarray(pred, dtype=np.float64), np.asarray(truth, dtype=np.float64)
+    resid = truth - pred
+    overall = _quantiles(resid, level)
     bands = np.digitize(pred, BAND_EDGES)
+    if spread is None or spread_levels < 2:
+        spread_edges, levels = [], np.zeros(len(pred), dtype=int)
+    else:
+        spread_edges = [float(e) for e in np.quantile(spread, np.arange(1, spread_levels) / spread_levels)]
+        levels = np.digitize(spread, spread_edges)
+    n_levels = len(spread_edges) + 1
     lo, hi, counts = [], [], []
     for b in range(len(BAND_EDGES) + 1):
-        r = resid[bands == b]
-        a, z = np.quantile(r, q) if len(r) >= MIN_PER_BAND else overall  # too few cases: use all errors
-        lo.append(round(float(a), 2))
-        hi.append(round(float(z), 2))
-        counts.append(int(len(r)))
-    hi[-1] = None  # open-ended: "at least lo cycles"
-    return {"level": level, "edges": BAND_EDGES, "lo": lo, "hi": hi, "n_per_band": counts}
+        in_band = bands == b
+        band_q = _quantiles(resid[in_band], level) if in_band.sum() >= MIN_PER_CELL else overall
+        row_lo, row_hi, row_n = [], [], []
+        for k in range(n_levels):
+            cell = in_band & (levels == k)
+            a, z = _quantiles(resid[cell], level) if cell.sum() >= MIN_PER_CELL else band_q
+            a, z = min(a, 0.0), max(z, 0.0)
+            row_lo.append(round(float(a), 2))
+            row_hi.append(None if b == len(BAND_EDGES) else round(float(z), 2))  # top band: "at least"
+            row_n.append(int(cell.sum()))
+        lo.append(row_lo)
+        hi.append(row_hi)
+        counts.append(row_n)
+    return {"level": level, "edges": BAND_EDGES, "spread_edges": spread_edges, "lo": lo, "hi": hi, "n": counts}
 
 
-def coverage(pred_df, truth):
-    inside = (truth >= pred_df["rul_low"]) & (truth <= pred_df["rul_high"])
-    return float(inside.mean())
+def range_stats(truth, low, high):
+    truth, low, high = (np.asarray(a, dtype=np.float64) for a in (truth, low, high))
+    closed = np.isfinite(high)
+    return {"coverage": round(float(((truth >= low) & (truth <= high)).mean()), 3),
+            "open_ended_pct": round(float((~closed).mean() * 100), 1),
+            "mean_closed_width": round(float((high - low)[closed].mean()), 1) if closed.any() else None}
 
 
 def build(config):
-    data_cfg = config["data"]
-    split_seed = config["system"]["seed"]
-    features, seq_len, cap = data_cfg["features"], data_cfg["sequence_length"], data_cfg["rul_max_cap"]
+    name = chosen_config()
+    cfg = with_overrides(config, GRID[name])
+    split_seed, cap = config["system"]["seed"], config["data"]["rul_max_cap"]
     seeds = member_seeds(config)
 
-    # Same split and scaler as every member (train_pipeline with split_seed)
-    df = add_rul(load_and_combine_datasets(data_cfg["dataset_name"], data_cfg.get("extra_datasets", []), verbose=False), cap)
-    train_df, val_df = split_by_unit(df, 0.8, split_seed)
-    train_df, val_df, scaler = normalize_features(train_df, val_df, features)
-    X_train, y_train = create_sequences(train_df, seq_len, features)
-    X_val, y_val = make_test_like_windows(val_df, seq_len, features, config["training"].get("val_cuts_per_engine", 10), split_seed)
-    # Range calibration targets: the true remaining life (uncapped), as the official score uses
-    val_true = val_df.copy()
-    val_true["rul"] = val_true.groupby("unit")["cycles"].transform("max") - val_true["cycles"]
-    X_cal, y_cal = make_test_like_windows(val_true, seq_len, features, CALIBRATION_CUTS, split_seed + 1)
-
-    members = [Predictor(os.path.join(member_dir(s), "best_model.pth"), os.path.join(member_dir(s), "scaler.pkl")) for s in seeds]
+    # Same split and scaler as every member; calibration windows target the true remaining life
+    data = prepare_data(cfg, split_seed, cal_cuts=CALIBRATION_CUTS)
+    members = [Predictor(os.path.join(run_dir(name, s), "best_model.pth"), os.path.join(run_dir(name, s), "scaler.pkl")) for s in seeds]
+    probe = load_test_set("FD002")[0].head(500)[data["raw_cols"]]
     for m in members:
-        if not (np.allclose(m.scaler.data_min_, scaler.data_min_) and np.allclose(m.scaler.data_max_, scaler.data_max_)):
+        if not np.allclose(m.scaler.transform(probe), data["scaler"].transform(probe), atol=1e-5):
             raise RuntimeError("A member was trained on a different split: its scaler does not match")
 
     gbm = HistGradientBoostingRegressor(max_iter=400, learning_rate=0.05, random_state=split_seed)
-    gbm.fit(window_summary(X_train), y_train)
+    gbm.fit(window_summary(data["X_train"]), data["y_train"])
 
     def parts(X):
-        nn = np.stack([m.predict_windows(X) for m in members])
-        return nn, gbm.predict(window_summary(X))
+        return np.stack([m.predict_windows(X) for m in members]).astype(np.float64), gbm.predict(window_summary(X))
 
     def score(pred, y):
         m = rul_metrics(pred, y)
-        return {"val_nasa_mean": m["nasa"] / len(y), "val_rmse": m["rmse"], "val_mae": m["mae"]}
+        return {"nasa_mean": m["nasa"] / len(y), "rmse": m["rmse"], "mae": m["mae"]}
 
-    # 1. Mixing weight, chosen on validation only
-    nn_val, gbm_val = parts(X_val)
-    nn_mean_val = nn_val.mean(axis=0)
-    by_weight = {w: score(w * nn_mean_val + (1 - w) * gbm_val, y_val) for w in WEIGHT_GRID}
-    weight = min(WEIGHT_GRID, key=lambda w: (by_weight[w]["val_nasa_mean"], -w))  # tie: prefer the networks
-    members_val = [score(p, y_val) for p in nn_val]
+    # 1. Blend weight, chosen on the calibration engines (scored against the capped label, like training)
+    nets_cal, gbm_cal = parts(data["X_cal"])
+    y_cal_capped = np.minimum(data["y_cal"], cap)
+    by_weight = {w: score(w * nets_cal.mean(axis=0) + (1 - w) * gbm_cal, y_cal_capped) for w in WEIGHT_GRID}
+    weight = min(WEIGHT_GRID, key=lambda w: (by_weight[w]["nasa_mean"], -w))  # tie: prefer the networks
+
+    # 2. RUL range, calibrated on the same engines against the true remaining life. The spread counts
+    #    only the models the deployed ensemble uses (boosting is dropped when its weight is 0).
+    use_gbm = weight < 1
+    point_cal = weight * nets_cal.mean(axis=0) + (1 - weight) * gbm_cal
+    spread_cal = EnsemblePredictor.spread(nets_cal, gbm_cal if use_gbm else None)
+    interval = calibrate_interval(point_cal, data["y_cal"], spread_cal)
+    band_only = calibrate_interval(point_cal, data["y_cal"], None)  # for comparison in the report
+
+    # Validation engines: how the parts compare (members early-stopped on these, so slightly optimistic)
+    nets_val, gbm_val = parts(data["X_val"])
+    members_val = [score(p, data["y_val"]) for p in nets_val]
     validation = {
         "single_network": _mean_of(members_val),  # a typical single network: each member scored alone, averaged
-        "network_average": by_weight[1.0],
-        "gradient_boosting": by_weight[0.0],
-        "ensemble": by_weight[weight],
+        "network_average": score(nets_val.mean(axis=0), data["y_val"]),
+        "gradient_boosting": score(gbm_val, data["y_val"]),
+        "ensemble": score(weight * nets_val.mean(axis=0) + (1 - weight) * gbm_val, data["y_val"]),
         "members": members_val,
     }
 
-    # 2. RUL range, calibrated on validation (more cut points per engine than training used)
-    nn_cal, gbm_cal = parts(X_cal)
-    interval = calibrate_interval(weight * nn_cal.mean(axis=0) + (1 - weight) * gbm_cal, y_cal)
-
     # 3. Write the deployable ensemble
     os.makedirs(DEFAULT_ENSEMBLE_DIR, exist_ok=True)
+    for old in os.listdir(DEFAULT_ENSEMBLE_DIR):
+        if old.startswith("member_"):
+            os.remove(os.path.join(DEFAULT_ENSEMBLE_DIR, old))
     names = []
     for k, s in enumerate(seeds):
         names.append(f"member_{k}.pth")
-        shutil.copy2(os.path.join(member_dir(s), "best_model.pth"), os.path.join(DEFAULT_ENSEMBLE_DIR, names[-1]))
-    shutil.copy2(os.path.join(member_dir(seeds[0]), "scaler.pkl"), os.path.join(DEFAULT_ENSEMBLE_DIR, "scaler.pkl"))
-    with open(os.path.join(DEFAULT_ENSEMBLE_DIR, "gbm.pkl"), "wb") as f:
-        pickle.dump(gbm, f)
-    manifest = {"members": names, "member_seeds": seeds, "split_seed": split_seed, "gbm": "gbm.pkl",
-                "nn_weight": weight, "interval": interval}
+        shutil.copy2(os.path.join(run_dir(name, s), "best_model.pth"), os.path.join(DEFAULT_ENSEMBLE_DIR, names[-1]))
+    shutil.copy2(os.path.join(run_dir(name, seeds[0]), "scaler.pkl"), os.path.join(DEFAULT_ENSEMBLE_DIR, "scaler.pkl"))
+    gbm_path = os.path.join(DEFAULT_ENSEMBLE_DIR, "gbm.pkl")
+    if use_gbm:
+        with open(gbm_path, "wb") as f:
+            pickle.dump(gbm, f)
+    elif os.path.exists(gbm_path):
+        os.remove(gbm_path)  # weight 0: the deployed ensemble does not use it
+    manifest = {"config": name, "members": names, "member_seeds": seeds, "split_seed": split_seed,
+                "gbm": "gbm.pkl" if use_gbm else None, "nn_weight": weight, "interval": interval}
     with open(os.path.join(DEFAULT_ENSEMBLE_DIR, "ensemble.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
     # 4. Report on the holdout test sets (never used above)
     ens = EnsemblePredictor(DEFAULT_ENSEMBLE_DIR)
-    test = {}
-    for ds in ("FD001", "FD003"):
+    test, pooled = {}, {"truth": [], "low": [], "high": [], "spread": [], "low_b": [], "high_b": []}
+    for ds in TEST_SETS:
         preds, official, capped = evaluate_predictor(ens, ds, cap)
         test_df, _ = load_test_set(ds)
         X = np.stack([build_window(ens.scale(test_df[test_df["unit"] == u]), ens.seq_len) for u in preds["unit"]])
-        nn_t, gbm_t = parts(X)
+        nets_t, gbm_t = parts(X)
         truth = preds["true_rul"].to_numpy()
-        candidates = {"network_average": nn_t.mean(axis=0), "gradient_boosting": gbm_t}
+        spread = EnsemblePredictor.spread(nets_t, gbm_t if use_gbm else None)
+        ens_b = _band_only_predictor(ens, band_only)
+        low_b, high_b = ens_b.interval_for(preds["predicted_rul"].to_numpy())
         test[ds] = {
             "ensemble": {**_brief(official), "rmse_capped": round(capped["rmse"], 3),
-                         "range_coverage": round(coverage(preds, truth), 3),
-                         "range_coverage_capped_truth": round(coverage(preds, np.minimum(truth, cap)), 3),
-                         "open_ended_pct": round(float(np.isinf(preds["rul_high"]).mean() * 100), 1),
-                         "mean_closed_range_width": round(float((preds["rul_high"] - preds["rul_low"])[np.isfinite(preds["rul_high"])].mean()), 1)},
-            "single_network": _mean_of([_brief(rul_metrics(p, truth)) for p in nn_t]),
-            **{name: _brief(rul_metrics(p, truth)) for name, p in candidates.items()},
+                         "range": range_stats(truth, preds["rul_low"], preds["rul_high"]),
+                         "range_band_only": range_stats(truth, low_b, high_b)},
+            "single_network": _mean_of([_brief(rul_metrics(p, truth)) for p in nets_t]),
+            "network_average": _brief(rul_metrics(nets_t.mean(axis=0), truth)),
+            "gradient_boosting": _brief(rul_metrics(gbm_t, truth)),
         }
-    report = {"nn_weight": weight, "weights_tried": {str(w): round(v["val_nasa_mean"], 4) for w, v in by_weight.items()},
-              "interval": interval, "validation": _round(validation), "test": test}
+        for key, values in (("truth", truth), ("low", preds["rul_low"]), ("high", preds["rul_high"]), ("spread", spread),
+                            ("low_b", low_b), ("high_b", high_b)):
+            pooled[key].append(np.asarray(values, dtype=np.float64))
+    pooled = {k: np.concatenate(v) for k, v in pooled.items()}
+    by_spread = {}
+    levels = np.digitize(pooled["spread"], interval["spread_edges"])
+    for k, label in enumerate(["low", "medium", "high"][:len(interval["spread_edges"]) + 1]):
+        sel = levels == k
+        by_spread[label] = {"engines": int(sel.sum()),
+                            "range": range_stats(pooled["truth"][sel], pooled["low"][sel], pooled["high"][sel]),
+                            "range_band_only": range_stats(pooled["truth"][sel], pooled["low_b"][sel], pooled["high_b"][sel])}
+
+    report = {"config": name, "nn_weight": weight,
+              "weights_tried": {str(w): round(v["nasa_mean"], 4) for w, v in by_weight.items()},
+              "calibration_engines": data["n_engines"]["cal"], "interval": interval, "interval_band_only": band_only,
+              "validation": _round(validation), "test": test, "test_by_model_disagreement": by_spread}
     with open(RESULTS_PATH, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
-    print(json.dumps(report, indent=2))
+    print(json.dumps({k: report[k] for k in ("config", "nn_weight", "test", "test_by_model_disagreement")}, indent=2))
     return report
+
+
+def _band_only_predictor(ens, interval):
+    """A view of the ensemble that uses the band-only range (for the comparison in the report)."""
+    view = object.__new__(EnsemblePredictor)
+    view._edges = np.asarray(interval["edges"], dtype=np.float64)
+    view._spread_edges = np.asarray([], dtype=np.float64)
+    view._lo = np.asarray(interval["lo"], dtype=np.float64)
+    view._hi = np.asarray([[np.inf if v is None else v for v in row] for row in interval["hi"]], dtype=np.float64)
+    return view
 
 
 def _mean_of(scores):
@@ -207,13 +248,13 @@ def _round(d):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--workers", type=int, default=N_MEMBERS, help="parallel training processes")
-    parser.add_argument("--threads", type=int, default=2, help="torch threads per process")
-    parser.add_argument("--build-only", action="store_true", help="skip training; use members in runs/ensemble/")
+    parser.add_argument("--workers", type=int, default=2, help="parallel training processes for missing members")
+    parser.add_argument("--threads", type=int, default=2, help="torch CPU threads per process")
+    parser.add_argument("--build-only", action="store_true", help="skip training; use members already in runs/")
     args = parser.parse_args()
     config = load_config()
     if not args.build_only:
-        train_members(config, args.workers, args.threads)
+        run_jobs(pending([chosen_config()], member_seeds(config)), args.workers, args.threads)
     build(config)
 
 

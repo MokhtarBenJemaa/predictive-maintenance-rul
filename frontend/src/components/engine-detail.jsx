@@ -1,6 +1,6 @@
 /* Engine Detail: one holdout test engine (GET /api/engines/<unit>) */
-import { useApi } from '../api.js';
-import { fmtRange, fmtSigned, inRange } from '../utils.js';
+import { useApi, withDataset } from '../api.js';
+import { fmtRange, fmtSigned, inRange, modelName } from '../utils.js';
 import { DATASET_FACTS, FIELD_BY_ID, PREDICTED_COLOR, SERIES_COLORS, TRUE_COLOR } from '../fields.js';
 import { Legend, LineChart, RulGauge } from './charts.jsx';
 import { ApiError, Loading, StatusBadge } from './common.jsx';
@@ -65,9 +65,9 @@ const shortLabel = (id) => {
   return m ? `${id} (${m[1]})` : id;
 };
 
-export default function EngineDetail({ engineId, onBack, onSelect }) {
-  const engine = useApi(`/engines/${engineId}`);
-  const fleet = useApi('/fleet');
+export default function EngineDetail({ dataset, engineId, onBack, onSelect }) {
+  const engine = useApi(withDataset(`/engines/${engineId}`, dataset));
+  const fleet = useApi(withDataset('/fleet', dataset));
   const health = useApi('/health');
 
   const units = fleet.data?.engines.map((e) => e.unit) ?? [];
@@ -77,6 +77,7 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
       <div>
         <div className="back-link" onClick={onBack}>← Back to Fleet Overview</div>
         <h1 className="page-title">Engine #{String(engineId).padStart(3, '0')} — Detailed Analysis</h1>
+        <div className="eyebrow" style={{ marginTop: 6 }}>{dataset} holdout test set</div>
         {engine.data && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
             <StatusBadge status={engine.data.status} />
@@ -101,7 +102,6 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
 
   const e = engine.data;
   const seqLen = health.data?.sequence_length ?? 40;
-  const dataset = health.data?.dataset;
   const facts = DATASET_FACTS[dataset] || {};
   const late = e.error > 0;
   const hasRange = e.rul_low != null;
@@ -122,7 +122,7 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
   const sensorSeries = TREND_SENSORS.map((id, i) => ({
     label: shortLabel(id),
     color: SERIES_COLORS[i],
-    data: scaleToOwnRange(movingAverage(e.sensors[id])),
+    data: scaleToOwnRange(movingAverage(e.inputs?.[id] ?? e.sensors[id])),
     raw: e.sensors[id],
     unit: FIELD_BY_ID[id]?.unit,
   }));
@@ -186,7 +186,8 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
           <div>
             <h3 className="card-title">Sensor Trends</h3>
             <div className="card-sub">
-              {SMOOTH}-cycle moving average, each sensor scaled to its own range over this engine (hover for the raw
+              {e.inputs ? 'Sensors as the model reads them (normalized within each operating condition, so flight-condition changes drop out), ' : ''}
+              {SMOOTH}-cycle moving average, each scaled to its own range over this engine (hover for the raw
               reading). Shaded: the last {Math.min(seqLen, n)} cycles the model reads.
             </div>
           </div>
@@ -225,16 +226,18 @@ export default function EngineDetail({ engineId, onBack, onSelect }) {
           <div className="card-body">
             <div className="meta-row">
               <div className="meta-card"><div className="meta-label">Dataset</div><div className="meta-value">{dataset ?? '—'}</div></div>
-              <div className="meta-card"><div className="meta-label">Operating condition</div><div className="meta-value">{facts.conditions ?? '—'}</div></div>
+              <div className="meta-card"><div className="meta-label">Operating conditions</div><div className="meta-value">{facts.conditions ?? '—'}</div></div>
               <div className="meta-card"><div className="meta-label">Fault mode(s)</div><div className="meta-value">{facts.faults ?? '—'}</div></div>
               <div className="meta-card"><div className="meta-label">Recorded cycles</div><div className="meta-value">{n}</div></div>
             </div>
             {spec && (
               <div className="pipeline mono">
                 <div>→ input: {spec.input_size} channels × last {seqLen} cycles</div>
-                <div>→ normalize: min-max, fitted on training engines only</div>
-                <div>→ model: {ensemble ? `${ensemble.networks} × ` : ''}{spec.model_type === 'cnn_lstm' ? 'CNN-BiLSTM' : 'LSTM'} · hidden {spec.hidden_size} · {spec.num_layers} layers · {health.data.n_parameters.toLocaleString('en-US')} parameters</div>
-                {ensemble && <div>→ blend: {ensemble.network_weight} × networks + {ensemble.gradient_boosting_weight} × gradient boosting</div>}
+                <div>→ normalize: {health.data?.normalization === 'condition' ? 'per operating condition (z-score + condition code)' : 'min-max'}, fitted on training engines only</div>
+                <div>→ model: {ensemble ? `${ensemble.networks} × ` : ''}{modelName(spec.model_type)} · {spec.model_type === 'transformer' ? 'width' : 'hidden'} {spec.hidden_size} · {spec.num_layers} layers · {health.data.n_parameters.toLocaleString('en-US')} parameters</div>
+                {ensemble && (ensemble.gradient_boosting_weight > 0
+                  ? <div>→ blend: {ensemble.network_weight} × networks + {ensemble.gradient_boosting_weight} × gradient boosting</div>
+                  : <div>→ average of the {ensemble.networks} networks</div>)}
                 <div>→ output: <span style={{ color: '#93C5FD' }}>RUL = {e.predicted_rul} cycles{hasRange ? ` (${level}% range ${range})` : ''}</span></div>
               </div>
             )}
