@@ -12,3 +12,6 @@ frontend/dist/
 models/backup/
 .claude/settings.local.json
 runs/
+
+# Claude Code instructions (kept local)
+CLAUDE.md
