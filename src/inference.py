@@ -225,9 +225,11 @@ class EnsemblePredictor(Predictor):
 
     def predict_with_range(self, windows):
         nets, gbm = self.parts(windows)
-        point = self.blend(nets, gbm)
+        # the range is computed from the very values returned, so a range that starts at its
+        # prediction never ends up above it through float32 rounding
+        point = np.asarray(self.blend(nets, gbm), dtype=np.float32)
         low, high = self.interval_for(point, self.spread(nets, gbm))
-        return np.asarray(point, dtype=np.float32), low, high
+        return point, low, high
 
     def interval_for(self, points, spread=None):
         """
