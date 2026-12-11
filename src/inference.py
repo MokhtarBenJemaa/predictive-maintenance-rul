@@ -1,5 +1,5 @@
 """
-Shared inference code for evaluate.py, the Flask API and the Streamlit app.
+Shared inference code for evaluate.py, the Flask API and the study scripts.
 
 Every entry point must preprocess exactly like training did (same saved scaler, same window
 length, same padding, same architecture). Keeping that logic in one place is what prevents the
@@ -14,7 +14,7 @@ import pandas as pd
 import torch
 
 from models import build_model
-from preprocessing import input_names, raw_columns
+from preprocessing import input_names
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_MODEL_PATH = os.path.join(ROOT, "models", "best_model.pth")
@@ -45,12 +45,12 @@ def window_summary(X):
     return np.concatenate([X[:, -1, :], X.mean(axis=1), slope], axis=1)
 
 
-def model_spec_from_config(config, input_size=None):
+def model_spec_from_config(config, input_size):
     """Architecture description used when building a model for training (input_size: the scaler's output width)."""
     train_cfg = config["training"]
     spec = {
-        "model_type": train_cfg.get("model_type", "cnn_lstm"),
-        "input_size": len(raw_columns(config["data"])) if input_size is None else int(input_size),
+        "model_type": train_cfg["model_type"],
+        "input_size": int(input_size),
         "hidden_size": train_cfg.get("hidden_size", 64),
         "num_layers": train_cfg.get("num_layers", 2),
         "dropout": train_cfg.get("dropout_rate", 0.2),
@@ -69,25 +69,20 @@ class Predictor:
     """
     Loads a checkpoint + its scaler once and predicts RUL from raw (unscaled) sensor cycles.
     `features` are the raw columns it needs; `input_names` the model's input channels after scaling
-    (the same columns for min-max scaling; normalized sensors + condition code for ConditionScaler).
+    (normalized sensors + condition code for ConditionScaler).
     """
 
-    def __init__(self, model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, config=None, device="cpu"):
+    def __init__(self, model_path=DEFAULT_MODEL_PATH, scaler_path=DEFAULT_SCALER_PATH, device="cpu"):
         self.device = torch.device(device)
         checkpoint = torch.load(model_path, map_location=self.device)
 
-        # Checkpoints written by train.py carry their own architecture, features and window length.
-        # Older checkpoints fall back to config.yaml.
-        if "model_spec" in checkpoint:
-            self.spec = checkpoint["model_spec"]
-            self.features = list(checkpoint["features"])
-            self.seq_len = int(checkpoint["sequence_length"])
-        elif config is not None:
-            self.spec = model_spec_from_config(config)
-            self.features = list(config["data"]["features"])
-            self.seq_len = int(config["data"]["sequence_length"])
-        else:
-            raise ValueError(f"{model_path} has no model_spec; pass the config it was trained with")
+        # Checkpoints written by train.py carry their own architecture, features and window length,
+        # so inference never depends on config.yaml.
+        if "model_spec" not in checkpoint:
+            raise ValueError(f"{model_path} does not describe its architecture (no model_spec); retrain it with train.py")
+        self.spec = checkpoint["model_spec"]
+        self.features = list(checkpoint["features"])
+        self.seq_len = int(checkpoint["sequence_length"])
 
         self.model = build_model(**self.spec).to(self.device)
         # strict=True (default): a checkpoint from a different architecture must fail loudly
@@ -161,11 +156,12 @@ class Predictor:
 class EnsemblePredictor(Predictor):
     """
     The deployed model (built by src/ensemble.py): the average of several networks trained on the
-    same engine split, blended with gradient boosting, plus a calibrated RUL range. Same interface
-    as Predictor; all members share one scaler.
+    same engine split, optionally blended with gradient boosting (only when the calibration engines
+    gave it a weight above 0), plus a calibrated RUL range. Same interface as Predictor; all members
+    share one scaler.
 
-    The range depends on the predicted RUL (band) and on how much the models disagree (the spread
-    of the networks' and boosting's predictions): engines the models agree on get a narrower range.
+    The range depends on the predicted RUL (band) and on how much the models in use disagree (the
+    spread of their predictions): engines the models agree on get a narrower range.
     """
     has_range = True
 
@@ -244,8 +240,8 @@ class EnsemblePredictor(Predictor):
         return np.maximum(points + self._lo[band, level], 0.0), points + self._hi[band, level]
 
 
-def load_deployed_predictor(config=None, ensemble_dir=DEFAULT_ENSEMBLE_DIR, device="cpu"):
+def load_deployed_predictor(ensemble_dir=DEFAULT_ENSEMBLE_DIR, device="cpu"):
     """The ensemble when one has been built (models/ensemble/), otherwise the single checkpoint."""
     if os.path.exists(os.path.join(ensemble_dir, "ensemble.json")):
         return EnsemblePredictor(ensemble_dir, device=device)
-    return Predictor(DEFAULT_MODEL_PATH, DEFAULT_SCALER_PATH, config=config, device=device)
+    return Predictor(DEFAULT_MODEL_PATH, DEFAULT_SCALER_PATH, device=device)

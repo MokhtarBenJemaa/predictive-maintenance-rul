@@ -1,4 +1,4 @@
-# AeroSense dashboard (React + Vite)
+# Engine RUL Monitor: the dashboard (React + Vite)
 
 Web UI for the RUL model. Every number comes from the Flask API (`app/api.py`); nothing is generated in the browser.
 The navbar picks the holdout test set (FD001 to FD004); it is kept in the URL (`#/engine/31?ds=FD002`) and sent to

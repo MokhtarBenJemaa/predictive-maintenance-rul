@@ -41,7 +41,7 @@ def test_health_status_thresholds():
 
 
 def test_shipped_checkpoint_loads_strictly_and_matches_its_scaler():
-    p = Predictor(DEFAULT_MODEL_PATH, DEFAULT_SCALER_PATH, config=load_config())
+    p = Predictor(DEFAULT_MODEL_PATH, DEFAULT_SCALER_PATH)
     assert p.scaler.n_features_in_ == len(p.features)
     assert len(p.input_names) == p.spec["input_size"]
     out = p.predict_windows(np.zeros((2, p.seq_len, len(p.input_names)), dtype=np.float32))

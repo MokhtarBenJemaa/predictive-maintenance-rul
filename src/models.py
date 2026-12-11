@@ -3,6 +3,7 @@ import math
 import torch
 import torch.nn as nn
 
+
 class LSTMModel(nn.Module):
     def __init__(self, input_size, hidden_size, num_layers=2, output_offset=0.0, output_scale=1.0):
         super(LSTMModel, self).__init__()
@@ -20,10 +21,9 @@ class LSTMModel(nn.Module):
 
 class CNNLSTMModel(nn.Module):
     """
-    Advanced CNN-BiLSTM hybrid architecture. (Without Attention).
-    - CNN layer acts as a mathematical sieve sliding over sensors to detect harsh anomaly spikes.
-    - MaxPool compresses the sequence, discarding irrelevant nominal data.
-    - BiLSTM processes the spikes forwards and backwards to perfectly assess remaining life.
+    CNN-BiLSTM: a 1-D convolution over time picks up short local patterns in the sensors, max-pooling
+    halves the sequence length, and a bidirectional LSTM reads the result in both directions. The
+    head reads the last time step through a small dense layer.
     """
     def __init__(self, input_size, hidden_size=64, num_layers=2, dropout=0.2, output_offset=0.0, output_scale=1.0):
         super(CNNLSTMModel, self).__init__()
@@ -31,13 +31,11 @@ class CNNLSTMModel(nn.Module):
         self.output_offset = float(output_offset)
         self.output_scale = float(output_scale)
 
-        # 1D Convolution over the time axis
+        # 1-D convolution over the time axis (32 filters, 3 cycles wide), then pooling by 2
         self.conv1 = nn.Conv1d(in_channels=input_size, out_channels=32, kernel_size=3, padding=1)
         self.relu = nn.ReLU()
-        # Max pool cuts sequence length in half, summarizing the worst spikes
         self.maxpool = nn.MaxPool1d(kernel_size=2)
 
-        # BiLSTM processes the extracted features forward AND backward
         self.lstm = nn.LSTM(
             input_size=32,
             hidden_size=hidden_size,
@@ -47,32 +45,20 @@ class CNNLSTMModel(nn.Module):
             bidirectional=True
         )
 
-        # Deep fully connected layers with heavy dropout to prevent memorization (overfitting)
         self.dropout = nn.Dropout(dropout)
-        # Because the LSTM is bidirectional, the output size is perfectly doubled
+        # Bidirectional: the LSTM output has 2 * hidden_size values
         self.fc1 = nn.Linear(hidden_size * 2, 32)
         self.fc2 = nn.Linear(32, 1)
 
     def forward(self, x):
-        # Neural Network inputs arrive as (Batch, Seq length, Sensors)
-        # PyTorch Conv1d technically expects (Batch, Channels/Sensors, Seq length), so we permute.
+        # Inputs arrive as (batch, time, channels); Conv1d expects (batch, channels, time)
         x = x.permute(0, 2, 1)
+        x = self.maxpool(self.relu(self.conv1(x)))
+        x = x.permute(0, 2, 1)  # back to (batch, time, channels) for the LSTM
 
-        # Detect anomaly edges
-        x = self.conv1(x)
-        x = self.relu(x)
-        x = self.maxpool(x)
-
-        # Permute back to standard format for the LSTM
-        x = x.permute(0, 2, 1)
-
-        # Track spike frequency over time
         lstm_out, _ = self.lstm(x)
+        out = lstm_out[:, -1, :]  # last time step
 
-        # Grab the concentrated memory state of the very last timestep
-        out = lstm_out[:, -1, :]
-
-        # Push through the final dense network with blindfolds (dropout)
         out = self.dropout(out)
         out = self.relu(self.fc1(out))
         out = self.fc2(out)

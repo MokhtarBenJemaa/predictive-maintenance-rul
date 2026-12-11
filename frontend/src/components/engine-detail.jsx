@@ -5,8 +5,9 @@ import { DATASET_FACTS, FIELD_BY_ID, PREDICTED_COLOR, SERIES_COLORS, TRUE_COLOR 
 import { Legend, LineChart, RulGauge } from './charts.jsx';
 import { ApiError, Loading, StatusBadge } from './common.jsx';
 
-// Channels with the clearest degradation trend in FD001/FD003 (each scaled to its own range below)
-const TREND_SENSORS = ['sensor_4', 'sensor_11', 'sensor_12'];
+// The three sensors whose normalized values track wear most closely in all four training sets
+// (each scaled to its own range below)
+const TREND_SENSORS = ['sensor_4', 'sensor_11', 'sensor_17'];
 
 function DetailKpi({ label, value, unit, foot, color }) {
   return (

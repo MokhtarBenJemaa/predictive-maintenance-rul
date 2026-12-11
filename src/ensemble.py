@@ -1,6 +1,6 @@
 """
-Build the deployed ensemble: the study's chosen network design (five seeds) blended with gradient
-boosting, plus a calibrated RUL range whose width depends on the engine.
+Build the deployed ensemble: the study's chosen network design (five seeds), optionally blended with
+gradient boosting, plus a calibrated RUL range whose width depends on the engine.
 
     python src/ensemble.py                 # train any missing member (resumable), then build
     python src/ensemble.py --build-only    # build from members already trained in runs/
@@ -11,16 +11,17 @@ they share a scaler, and none of them trained on the validation or calibration e
 
 On the calibration engines only (never used in training or early stopping):
   - the weight between the networks' average and gradient boosting (grid 0, 0.1, ..., 1);
-  - the RUL range. Cases are grouped by predicted RUL (bands) and by how much the six models
-    disagree (terciles of the spread of their predictions). In each group, the 10th and 90th
+  - the RUL range. Cases are grouped by predicted RUL (bands) and by how much the models in use
+    disagree (terciles of the spread of their predictions: the five networks, plus boosting only
+    when it gets a weight above 0). In each group, the 10th and 90th
     percentiles of the errors give the range, so about 80% of engines should fall inside it.
     Errors use the TRUE remaining life, not the training label capped at rul_max_cap, because the
     official answers do too. In the top band (predictions of 100+ cycles) the engine still looks
     healthy and its true life can be far beyond the cap, so that range has no upper end.
 The holdout test sets are scored afterwards, for reporting only (results/ensemble.json).
 
-Writes models/ensemble/ (members, gbm.pkl, scaler.pkl, ensemble.json), which the API and the
-Streamlit app load in place of the single model.
+Writes models/ensemble/ (members, scaler.pkl, ensemble.json, and gbm.pkl only when boosting is used),
+which evaluate.py and the API load in place of the single model.
 """
 import argparse
 import json

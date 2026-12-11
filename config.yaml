@@ -4,13 +4,11 @@ data:
     'sensor_2', 'sensor_3', 'sensor_4', 'sensor_7', 'sensor_8', 'sensor_9', 'sensor_11',
     'sensor_12', 'sensor_13', 'sensor_14', 'sensor_15', 'sensor_17', 'sensor_20', 'sensor_21'
   ]
-  # "condition": normalize each sensor within its operating condition (from setting_1-3) and add a
-  # one-hot condition code, so FD002/FD004 (six conditions) and FD001/FD003 (one) share one scale.
-  # "minmax": one global min-max scaling of the columns listed under `features` (single-condition only).
-  normalization: "condition"
-  # The length of the sliding window (number of past cycles) to look at 
+  # Each sensor is normalized within its operating condition (found from setting_1-3) and a one-hot
+  # condition code is added, so FD002/FD004 (six conditions) and FD001/FD003 (one) share one scale.
+  # The length of the sliding window (number of past cycles) the model reads
   sequence_length: 40
-  # Maximum cap on RUL to improve early-life prediction stability 
+  # Training labels: remaining life capped at this many cycles (early in life the sensors show no wear)
   rul_max_cap: 125
   # CMAPSS sub-datasets used for training: dataset_name (also the default one shown by the apps) + extra_datasets
   dataset_name: "FD001"
@@ -47,5 +45,5 @@ training:
   val_min_cycles: 19
 
 system:
-  # Set the random seed to make results reproducible 
+  # Random seed: the engine split, initial weights and batch order (reproducible results)
   seed: 42

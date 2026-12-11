@@ -3,6 +3,8 @@ Train the RUL model.
 
     python src/train.py                       # uses config.yaml, writes models/best_model.pth + models/scaler.pkl
     python src/train.py --seed 7 --out-dir runs/try1
+
+One network. The deployed model is the ensemble built by ensemble.py from the study's runs.
 """
 import argparse
 import os
@@ -64,7 +66,7 @@ def set_seed(seed: int) -> None:
     torch.manual_seed(seed)
 
 
-def make_test_like_windows(df, seq_len, feature_cols, cuts_per_unit, seed, min_cycles=31):
+def make_test_like_windows(df, seq_len, feature_cols, cuts_per_unit, seed, min_cycles=19):
     """
     Validation samples that mimic the official test protocol: each validation engine is cut off
     at random points (as the test engines are truncated before failure) and only the window
@@ -120,11 +122,11 @@ def prepare_data(config, split_seed, cal_cuts=None):
     scaler = fit_scaler(parts['train'], data_cfg)
     frames = {k: scaled_frame(v, scaler, raw_cols)[0] for k, v in parts.items()}
     cols = scaled_frame(parts['train'].head(1), scaler, raw_cols)[1]
-    min_cycles = train_cfg.get('val_min_cycles', 31)
+    min_cycles = train_cfg.get('val_min_cycles', 19)
     out = {'scaler': scaler, 'raw_cols': raw_cols, 'input_cols': cols, 'frames': frames,
            'n_engines': {k: int(v['unit'].nunique()) for k, v in parts.items()}}
     out['X_train'], out['y_train'] = create_sequences(frames['train'], seq_len, cols)
-    out['X_val'], out['y_val'] = make_test_like_windows(frames['val'], seq_len, cols, train_cfg.get('val_cuts_per_engine', 10),
+    out['X_val'], out['y_val'] = make_test_like_windows(frames['val'], seq_len, cols, train_cfg.get('val_cuts_per_engine', 20),
                                                         split_seed, min_cycles)
     if cal_cuts and len(frames['cal']):
         cal = frames['cal'].copy()
@@ -271,7 +273,7 @@ def train_pipeline(config: Dict[str, Any], out_dir: str = DEFAULT_OUT_DIR, seed:
         log(f"WARNING: still collapsed after {max_restarts} restarts; the saved model is not usable.")
     log(f"\nTraining complete. Best epoch {best['best_epoch']} | val NASA/sample {best['val_nasa_mean']:.3f} | "
         f"val RMSE {best['val_rmse']:.2f}. Saved to {checkpoint_path}")
-    log(">>> Next: python src/evaluate.py to score the holdout test set <<<")
+    log(f">>> Next: python src/evaluate.py --model {checkpoint_path} --dataset FD001 to score it on a holdout test set <<<")
     return summary
 
 

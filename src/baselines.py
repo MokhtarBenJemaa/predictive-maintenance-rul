@@ -3,7 +3,7 @@ Non-deep-learning baselines, evaluated exactly like the neural models (same engi
 scaler, same test-like validation, same holdout test protocol). A deep model is only worth its
 complexity if it beats these.
 
-    python src/baselines.py      # appends rows to results/baselines.csv
+    python src/baselines.py      # writes results/baselines.csv (replacing it)
 """
 import os
 

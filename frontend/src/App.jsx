@@ -31,8 +31,8 @@ function Navbar({ page, setPage, dataset, setDataset }) {
             </svg>
           </div>
           <div>
-            <span className="brand-name">AeroSense</span>
-            <span className="brand-sub mono">/ Engine Health Monitor</span>
+            <span className="brand-name">Engine RUL Monitor</span>
+            <span className="brand-sub mono">/ NASA CMAPSS</span>
           </div>
         </div>
 

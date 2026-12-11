@@ -19,7 +19,7 @@ The project includes:
 - a reproducible training pipeline that runs on a CPU or a GPU;
 - a seed and hyper-parameter study (LSTM, CNN-BiLSTM and Transformer) with simple baselines;
 - the deployed ensemble with its calibrated, engine-dependent RUL range;
-- a Flask API, a React dashboard and a Streamlit demo;
+- a Flask API and a React dashboard, also online as a static demo;
 - tests that guard the model's accuracy in CI.
 
 ## Results
@@ -90,11 +90,12 @@ Most of the FD002/FD004 error comes from engines with more than 125 cycles left,
 [src/cap_study.py](src/cap_study.py) trained the chosen Transformer with labels capped at 150 and 175 (3 seeds each)
 and scored every run on the same validation engines **against their true remaining life**. Validation engines were
 cut where they had at most 200 cycles left, a planning horizon close to the longest true RUL in the test answers
-(195). Results: [results/cap_study.md](results/cap_study.md).
+(195). The networks here are scored one at a time (mean of 3 seeds), so the 125 row is a little worse than the
+deployed ensemble's results above. Results: [results/cap_study.md](results/cap_study.md).
 
 | Label cap | Validation RMSE | … engines with ≤ 125 cycles left | … with > 125 left | Test RMSE FD001 / FD002 / FD003 / FD004 | Test RMSE, true RUL capped at 125 |
 | --: | --: | --: | --: | :-- | :-- |
-| **125 (deployed)** | 27.9 | **13.5** | 47.0 | **13.6** / 26.1 / **14.0** / 26.6 | **12.4 / 13.3 / 12.4 / 13.6** |
+| **125 (the deployed cap)** | 27.9 | **13.5** | 47.0 | **13.6** / 26.1 / **14.0** / 26.6 | **12.4 / 13.3 / 12.4 / 13.6** |
 | 150 | 23.8 | 15.7 | 36.5 | 15.3 / **23.2** / 16.6 / **22.5** | 15.1 / 14.4 / 16.6 / 16.1 |
 | 175 | **23.6** | 17.6 | **33.9** | 17.7 / 23.3 / 19.8 / 22.4 | 17.6 / 16.5 / 20.0 / 18.9 |
 
@@ -167,7 +168,9 @@ cd predictive-maintenance-rul
 
 python -m venv venv
 # Windows: .\venv\Scripts\activate      Mac/Linux: source venv/bin/activate
-pip install -r requirements-dev.txt      # requirements.txt + pytest (CPU build of PyTorch)
+# Linux only: install the CPU build of PyTorch first, or pip fetches the much larger CUDA build
+pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-dev.txt      # requirements.txt + pytest
 
 # optional, to train on an NVIDIA GPU: the CUDA build of the same PyTorch version
 pip install "torch==2.11.0+cu128" --index-url https://download.pytorch.org/whl/cu128
@@ -180,9 +183,6 @@ python app/api.py                        # Flask API on http://127.0.0.1:5000
 
 # in a second terminal: React dashboard on http://localhost:5173 (proxies /api to the Flask server)
 cd frontend && npm ci && npm run dev
-
-# or, standalone: the Streamlit demo (no API needed)
-streamlit run app/app.py
 ```
 
 ### Train and evaluate
@@ -191,7 +191,7 @@ streamlit run app/app.py
 python src/train.py                      # one network -> models/best_model.pth + models/scaler.pkl  (--seed, --out-dir, --config)
 python src/evaluate.py                   # the deployed model on the FD001 test set
 python src/evaluate.py --dataset FD004
-python src/evaluate.py --model models/best_model.pth   # a single checkpoint instead
+python src/evaluate.py --model models/best_model.pth   # one checkpoint instead (with the scaler next to it)
 ```
 
 Training uses the GPU when PyTorch can see one, and otherwise the CPU. Inference always runs on the CPU.
@@ -282,10 +282,9 @@ The test set scores each engine at a random point in its life, not at failure. V
 │   └── ensemble.py           builds the deployed ensemble and calibrates its range
 ├── app/
 │   ├── api.py                Flask API (/api/...)
-│   ├── app.py                Streamlit demo
 │   └── export_static.py      writes the API's answers as JSON for the static demo
 ├── frontend/                 React + Vite dashboard (see frontend/README.md)
-├── tests/                    pytest: preprocessing, inference, model accuracy, ensemble, API, apps, training
+├── tests/                    pytest: preprocessing, inference, model accuracy, ensemble, API, training
 ├── config.yaml               data, model and training settings
 └── .github/workflows/ci.yml  CI: Python tests + frontend lint/test/build
 ```
@@ -312,7 +311,7 @@ GitHub Actions runs both suites on every push.
 
 All settings live in [config.yaml](config.yaml):
 
-- the sensors, the normalization (`condition` or `minmax`) and the window length (`sequence_length`);
+- the sensors and the window length (`sequence_length`);
 - the RUL cap (`rul_max_cap`);
 - the datasets (`dataset_name`, also the one the apps show first, and `extra_datasets`);
 - the model (`model_type`, `hidden_size`, `num_layers`; `heads` for the Transformer);
@@ -327,7 +326,7 @@ Inference does not depend on `config.yaml`: the architecture is read from the ch
 - [x] CMAPSS loading, sliding windows, NASA-score loss
 - [x] One shared inference path; self-describing, strictly loaded checkpoints
 - [x] Test-like validation, multi-seed study, baselines
-- [x] Flask API, React dashboard, Streamlit demo; Python and frontend tests in CI
+- [x] Flask API and React dashboard; Python and frontend tests in CI
 - [x] Stable training: standardized output and a restart guard for collapsed runs
 - [x] Ensemble with a calibrated 80% RUL range
 - [x] All four sub-datasets in one model, with per-condition normalization
@@ -335,10 +334,10 @@ Inference does not depend on `config.yaml`: the architecture is read from the ch
 - [x] Training on the GPU
 - [x] Engine-dependent range (model disagreement)
 - [x] Static online demo (GitHub Pages)
+- [x] Label cap study (125 vs 150 vs 175): a trade-off; 125 kept
 - [ ] ONNX export, so the online demo can also score new data in the browser
 - [ ] Docker image for the API
 - [ ] A better range for engines the networks agree on (78% coverage instead of 80%)
-- [x] Label cap study (125 vs 150 vs 175): a trade-off; 125 kept
 - [ ] A two-stage model: the 125-cap ensemble near failure, a higher-cap model to estimate how long healthy engines last
 
 ## License

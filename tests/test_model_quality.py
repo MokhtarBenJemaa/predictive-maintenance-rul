@@ -9,7 +9,6 @@ import pytest
 
 from evaluate import evaluate_predictor
 from inference import Predictor
-from train import load_config
 
 
 # Single best network. The true test RUL is not capped, which weighs most on FD002/FD004.
@@ -23,7 +22,7 @@ LIMITS = {  # dataset: (engines, max RMSE, max MAE)
 
 @pytest.fixture(scope="module")
 def predictor():
-    return Predictor(config=load_config())
+    return Predictor()
 
 
 @pytest.mark.parametrize("dataset", list(LIMITS))

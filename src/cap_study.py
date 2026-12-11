@@ -15,10 +15,11 @@ The question is accuracy within a planning horizon of HORIZON = 200 cycles: each
 cut at random points where it has at most 200 cycles left (and at least 19 recorded cycles). Without a
 horizon, cuts early in a long engine's life (300-400 cycles left) dominate every error measure. The
 horizon was chosen knowing that the longest true RUL in the test answers is 195; no test answer is
-used otherwise. The choice uses validation RMSE (the NASA score is meaningless with errors this large);
-the test sets are reported for information.
+used otherwise. Runs are compared on validation RMSE (the NASA score is meaningless with errors this
+large), overall and split at 125 cycles left; the test sets are reported for information.
 
-Writes results/cap_study.csv and results/cap_study.md. It does not change the deployed model.
+Writes results/cap_study.csv and results/cap_study.md. It does not change the deployed model, which
+keeps the 125 cap: the most precise near failure, where maintenance decisions are made (see README).
 """
 import argparse
 import json
@@ -137,14 +138,17 @@ def write_summary(results, name, n_windows, share_above_125):
         "",
         f"Design: {name}, {len(SEEDS)} seeds per cap, one shared engine split. Validation: {n_windows} windows from the",
         f"validation engines, cut where they have at most {HORIZON} cycles left and scored against the true remaining life",
-        f"({share_above_125:.0%} of them above 125 cycles). Chosen on validation RMSE; test columns for information.",
+        f"({share_above_125:.0%} of them above 125 cycles). Test columns for information; single networks, mean ± std over seeds.",
+        "",
+        "The deployed model keeps the 125 cap even though a higher cap has the lowest overall validation RMSE: 125 is",
+        "the most precise where maintenance decisions are made, near failure (column \"up to 125\"). See the README.",
         "",
         "| Cap | Val RMSE (true RUL) | Val RMSE, true RUL up to 125 | Val RMSE, above 125 | Val bias | "
         + " | ".join(f"{ds} RMSE" for ds in TEST_SETS) + " | " + " | ".join(f"{ds} RMSE capped" for ds in TEST_SETS) + " |",
         "|---|---|---|---|---|" + "---|" * (2 * len(TEST_SETS)),
     ]
     for cap in agg.index:
-        mark = " **(best on validation)**" if cap == chosen else ""
+        mark = " **(lowest overall validation RMSE)**" if cap == chosen else " **(deployed)**" if cap == 125 else ""
         lines.append(f"| {cap}{mark} | {fmt(cap, 'val_true_rmse', 2)} | {fmt(cap, 'val_rmse_up_to_125', 2)} | "
                      f"{fmt(cap, 'val_rmse_above_125', 2)} | {fmt(cap, 'val_true_bias', 2)} | "
                      + " | ".join(fmt(cap, f"{ds}_rmse", 2) for ds in TEST_SETS) + " | "

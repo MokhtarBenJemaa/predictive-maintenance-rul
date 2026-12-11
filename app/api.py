@@ -78,8 +78,8 @@ def _range(low, high):
 def create_app(model_path=None, scaler_path=DEFAULT_SCALER_PATH, config_path=DEFAULT_CONFIG, device="cpu"):
     """Serves the deployed model (the ensemble when built), or the checkpoint at model_path if given."""
     config = load_config(config_path)
-    predictor = (load_deployed_predictor(config, device=device) if model_path is None
-                 else Predictor(model_path, scaler_path, config=config, device=device))
+    predictor = (load_deployed_predictor(device=device) if model_path is None
+                 else Predictor(model_path, scaler_path, device=device))
     default_dataset = config["data"]["dataset_name"]
     rul_cap = config["data"]["rul_max_cap"]
     sets, trajectories = {}, {}
@@ -140,7 +140,8 @@ def create_app(model_path=None, scaler_path=DEFAULT_SCALER_PATH, config_path=DEF
             "dataset": default_dataset,
             "datasets": DATASETS,
             "training_datasets": [default_dataset] + list(config["data"].get("extra_datasets", [])),
-            "normalization": config["data"].get("normalization", "minmax"),
+            # how the served model's scaler works (checkpoints from before the per-condition scaler used min-max)
+            "normalization": "condition" if hasattr(predictor.scaler, "output_names") else "minmax",
             "thresholds": {"critical": 30, "warning": 60},
             "checkpoint": {k: (float(v) if isinstance(v, (int, float)) else v) for k, v in predictor.checkpoint_info.items()},
         })
@@ -148,12 +149,9 @@ def create_app(model_path=None, scaler_path=DEFAULT_SCALER_PATH, config_path=DEF
     @app.post("/api/predict")
     def predict():
         data = request.get_json(force=True, silent=True)
-        if isinstance(data, dict) and "cycles" in data:
-            cycles = data["cycles"]
-        elif isinstance(data, dict):
-            cycles = [data]  # a single cycle (legacy form)
-        else:
+        if not isinstance(data, dict) or "cycles" not in data:
             return jsonify({"error": 'Body must be {"cycles": [{feature: value, ...}, ...]} (oldest cycle first)'}), 400
+        cycles = data["cycles"]
         if not isinstance(cycles, list) or not cycles:
             return jsonify({"error": "'cycles' must be a non-empty list of objects"}), 400
         if len(cycles) > MAX_CYCLES:

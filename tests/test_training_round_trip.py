@@ -1,19 +1,9 @@
-"""Smoke tests: the Streamlit app renders, and a short training run produces a loadable checkpoint."""
+"""Smoke test: a short training run produces a checkpoint that loads and scores on its own."""
 import os
 
-from streamlit.testing.v1 import AppTest
-
 from evaluate import evaluate_predictor
-from inference import ROOT, Predictor
+from inference import Predictor
 from train import load_config, train_pipeline
-
-
-def test_streamlit_app_renders_a_prediction():
-    at = AppTest.from_file(os.path.join(ROOT, "app", "app.py"), default_timeout=120).run()
-    assert not at.exception
-    assert not at.error
-    labels = [m.label for m in at.metric]
-    assert any("Predicted" in label for label in labels)
 
 
 def test_one_epoch_training_round_trip(tmp_path):

@@ -43,12 +43,13 @@ def test_predict_from_full_history(client, history):
 
 def test_single_cycle_is_accepted_with_a_warning(client, history):
     cycles, _ = history
-    r = client.post("/api/predict", json=cycles[-1])
+    r = client.post("/api/predict", json={"cycles": [cycles[-1]]})
     assert r.status_code == 200 and "warning" in r.get_json()
 
 
 @pytest.mark.parametrize("body", [
     [1, 2, 3],
+    {"sensor_2": 1.0},  # one cycle not wrapped in {"cycles": [...]}
     {"cycles": []},
     {"cycles": "abc"},
     {"cycles": [{"sensor_2": 1.0}]},

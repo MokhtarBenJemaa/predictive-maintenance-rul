@@ -3,8 +3,8 @@ import pandas as pd
 import pytest
 
 from preprocessing import (SETTINGS, ConditionScaler, add_rul, create_sequences, load_and_combine_datasets, load_cmapss_data,
-                           normalize_features, split_engines, DATA_DIR)
-from train import make_test_like_windows
+                           split_engines, DATA_DIR)
+from train import load_config, make_test_like_windows, prepare_data
 import os
 
 SENSORS = ["sensor_2", "sensor_3", "sensor_4", "sensor_7", "sensor_11", "sensor_15"]
@@ -45,12 +45,16 @@ def test_split_by_engine_is_disjoint_complete_stratified_and_deterministic():
     assert set(split_engines(df, seed=8)["val"].unit) != units["val"]
 
 
-def test_scaler_is_fit_on_train_only():
-    train = pd.DataFrame({"f": [0.0, 10.0]})
-    test = pd.DataFrame({"f": [20.0]})
-    train, test, scaler = normalize_features(train, test, ["f"])
-    assert train["f"].tolist() == [0.0, 1.0]
-    assert test["f"].tolist() == [2.0]  # transformed with the train range, not re-fit
+def test_pipeline_scaler_is_fit_on_training_engines_only():
+    config = load_config()
+    config["data"]["extra_datasets"] = []
+    data = prepare_data(config, split_seed=0)
+    df = add_rul(load_and_combine_datasets("FD001", [], verbose=False), config["data"]["rul_max_cap"])
+    parts = split_engines(df, 0, config["training"]["val_fraction"], config["training"]["calibration_fraction"])
+    train_only = ConditionScaler(config["data"]["sensors"]).fit(parts["train"])
+    every_engine = ConditionScaler(config["data"]["sensors"]).fit(df)
+    assert np.allclose(data["scaler"].mean_, train_only.mean_) and np.allclose(data["scaler"].std_, train_only.std_)
+    assert not np.array_equal(data["scaler"].mean_, every_engine.mean_)  # validation/calibration engines left out
 
 
 def test_combined_datasets_get_unique_unit_ids():

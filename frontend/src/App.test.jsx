@@ -82,7 +82,7 @@ const engineDetail = (unit) => {
       cycle: i + 1, predicted_rul: 120 - i, true_rul: e.true_rul + (n - 1 - i),
       ...(ensemble ? { rul_low: 108 - i, rul_high: null } : {}),
     })),
-    sensors: { setting_1: [0, 0, 0, 0, 0], sensor_2: [642, 642.2, 642.4, 642.6, 643], sensor_11: [47.2, 47.3, 47.5, 47.6, 47.9], sensor_4: [1400, 1401, 1402, 1404, 1405], sensor_12: [522, 521.8, 521.5, 521.4, 521] },
+    sensors: { setting_1: [0, 0, 0, 0, 0], sensor_2: [642, 642.2, 642.4, 642.6, 643], sensor_11: [47.2, 47.3, 47.5, 47.6, 47.9], sensor_4: [1400, 1401, 1402, 1404, 1405], sensor_17: [392, 392, 393, 393, 394] },
   };
 };
 

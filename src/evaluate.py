@@ -1,8 +1,9 @@
 """
-Score a trained checkpoint on the official CMAPSS holdout test set.
+Score the deployed model (or one checkpoint) on the official CMAPSS holdout test set.
 
-    python src/evaluate.py                   # dataset from config.yaml, models/best_model.pth
+    python src/evaluate.py                                  # the deployed ensemble, dataset from config.yaml
     python src/evaluate.py --dataset FD003
+    python src/evaluate.py --model models/best_model.pth    # one checkpoint, with the scaler saved next to it
 
 For each test engine, the model predicts RUL at its last recorded cycle; that prediction is
 compared with the official answer in RUL_FD00X.txt.
@@ -14,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from preprocessing import DATA_DIR, load_cmapss_data
-from inference import DEFAULT_SCALER_PATH, Predictor, load_deployed_predictor
+from inference import Predictor, load_deployed_predictor
 from metrics import rul_metrics
 from train import DEFAULT_CONFIG, load_config
 
@@ -46,18 +47,22 @@ def main():
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--dataset", help="FD001..FD004 (default: data.dataset_name in config)")
     parser.add_argument("--model", help="a single checkpoint (default: the deployed model, the ensemble when built)")
-    parser.add_argument("--scaler", default=DEFAULT_SCALER_PATH, help="scaler of --model")
+    parser.add_argument("--scaler", help="scaler of --model (default: scaler.pkl in the checkpoint's folder)")
     args = parser.parse_args()
 
     config = load_config(args.config)
     dataset = args.dataset or config["data"]["dataset_name"]
-    predictor = load_deployed_predictor(config) if args.model is None else Predictor(args.model, args.scaler, config=config)
+    if args.model is None:
+        predictor = load_deployed_predictor()
+    else:
+        predictor = Predictor(args.model, args.scaler or os.path.join(os.path.dirname(os.path.abspath(args.model)), "scaler.pkl"))
     preds, official, capped = evaluate_predictor(predictor, dataset, config["data"]["rul_max_cap"])
     if hasattr(predictor, "describe"):
         d = predictor.describe()
-        name = f"ensemble: {d['networks']} networks x {d['network_weight']} + gradient boosting x {d['gradient_boosting_weight']}"
+        name = f"ensemble of {d['networks']} networks" + (f" x {d['network_weight']} + gradient boosting x {d['gradient_boosting_weight']}"
+                                                          if d["gradient_boosting_weight"] > 0 else ", averaged")
     else:
-        name = f"checkpoint {args.model or 'models/best_model.pth'}"
+        name = f"checkpoint {args.model}" if args.model else "checkpoint models/best_model.pth (no ensemble built)"
 
     print("\n===============================")
     print(f"=== TEST SET RESULTS {dataset} ===")

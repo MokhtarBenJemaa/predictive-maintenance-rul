@@ -7,7 +7,7 @@ on:
 
 jobs:
   python:
-    name: Python tests (model, API, Streamlit)
+    name: Python tests (model, API, training)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

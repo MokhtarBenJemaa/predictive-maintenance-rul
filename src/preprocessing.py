@@ -1,7 +1,6 @@
 import os
 import pandas as pd
 import numpy as np
-from sklearn.preprocessing import MinMaxScaler
 
 # Absolute path so scripts work no matter which folder they are launched from
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "raw")
@@ -60,25 +59,13 @@ def add_rul(df, max_rul_cap=125):
     df['rul'] = df['max_cycles'] - df['cycles']
     df = df.drop(columns=['max_cycles'])
     
-    # Piecewise linear degradation: Cap RUL at max_rul_cap (e.g., 125)
-    # This prevents the model from attempting to predict RUL when the engine is practically perfectly healthy
+    # Piecewise-linear degradation: cap RUL at max_rul_cap (e.g. 125). Early in life the sensors show
+    # no wear yet, so the model is not asked to tell 200 cycles left from 300.
     if max_rul_cap:
         df['rul'] = df['rul'].clip(upper=max_rul_cap)
-        
+
     return df
 
-def normalize_features(train_df, test_df, feature_cols):
-    """Normalizes the sensor data to be between 0 and 1."""
-    scaler = MinMaxScaler()
-    
-    # We strictly fit only on training data to prevent data leakage!
-    train_df[feature_cols] = scaler.fit_transform(train_df[feature_cols])
-    
-    # Then transform the test data
-    if test_df is not None:
-        test_df[feature_cols] = scaler.transform(test_df[feature_cols])
-        
-    return train_df, test_df, scaler
 
 class ConditionScaler:
     """
@@ -136,21 +123,20 @@ class ConditionScaler:
 
 
 def raw_columns(data_cfg):
-    """Columns of the raw sensor file the model needs."""
-    if data_cfg.get('normalization', 'minmax') == 'condition':
-        return SETTINGS + list(data_cfg['sensors'])
-    return list(data_cfg['features'])
+    """Columns of the raw sensor file the model needs: the operating settings, then the sensors."""
+    return SETTINGS + list(data_cfg['sensors'])
 
 
 def fit_scaler(train_df, data_cfg):
-    """The scaler named by the config, fitted on training engines only."""
-    if data_cfg.get('normalization', 'minmax') == 'condition':
-        return ConditionScaler(data_cfg['sensors']).fit(train_df)
-    return MinMaxScaler().fit(train_df[data_cfg['features']])
+    """The per-condition scaler, fitted on training engines only."""
+    return ConditionScaler(data_cfg['sensors']).fit(train_df)
 
 
 def input_names(scaler, raw_cols):
-    """Names of the model's input channels (what the scaler outputs)."""
+    """
+    Names of the model's input channels (what the scaler outputs). Checkpoints from before the
+    per-condition normalization used a min-max scaler, whose outputs are its input columns.
+    """
     return list(scaler.output_names) if hasattr(scaler, 'output_names') else list(raw_cols)
 
 
