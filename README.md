@@ -84,6 +84,26 @@ The previous version was trained on FD001 and FD003 only (5 LSTMs blended with g
 | FD001 RMSE (capped) | 13.38 (11.86) | 13.06 (11.86) |
 | FD003 RMSE (capped) | 12.54 (10.62) | 13.82 (12.23) |
 
+### The 125-cycle label cap: a trade-off, not a free gain
+
+Most of the FD002/FD004 error comes from engines with more than 125 cycles left, because training labels stop at 125.
+[src/cap_study.py](src/cap_study.py) trained the chosen Transformer with labels capped at 150 and 175 (3 seeds each)
+and scored every run on the same validation engines **against their true remaining life**. Validation engines were
+cut where they had at most 200 cycles left, a planning horizon close to the longest true RUL in the test answers
+(195). Results: [results/cap_study.md](results/cap_study.md).
+
+| Label cap | Validation RMSE | … engines with ≤ 125 cycles left | … with > 125 left | Test RMSE FD001 / FD002 / FD003 / FD004 | Test RMSE, true RUL capped at 125 |
+| --: | --: | --: | --: | :-- | :-- |
+| **125 (deployed)** | 27.9 | **13.5** | 47.0 | **13.6** / 26.1 / **14.0** / 26.6 | **12.4 / 13.3 / 12.4 / 13.6** |
+| 150 | 23.8 | 15.7 | 36.5 | 15.3 / **23.2** / 16.6 / **22.5** | 15.1 / 14.4 / 16.6 / 16.1 |
+| 175 | **23.6** | 17.6 | **33.9** | 17.7 / 23.3 / 19.8 / 22.4 | 17.6 / 16.5 / 20.0 / 18.9 |
+
+A higher cap cuts the error on long-lived engines by about a quarter, and with it the official FD002/FD004 scores by 3
+to 4 cycles. But it makes predictions near failure worse (13.5 → 15.7 → 17.6), and every FD001/FD003 score worse.
+**The deployed model keeps the 125 cap**: maintenance decisions are made near failure, where it is clearly the most
+precise, while the higher caps mainly improve predictions for engines that are healthy anyway. (By the study's own
+overall measure, 175 and 150 are tied, within noise, and both beat 125.)
+
 ### The RUL range
 
 Every prediction comes with a range that should contain the true RUL for about 80% of engines. It is calibrated on the **calibration engines**: 10% of each dataset's engines (71 in all), kept out of training, early stopping and model choice. Each is cut at 50 random points (3,550 cases).
@@ -250,6 +270,7 @@ The test set scores each engine at a random point in its life, not at failure. V
 ├── results/                  study outputs: experiments.csv, baselines.csv, summary.md, selected_model.json,
 │                             ensemble.json; archive/ (the FD001+FD003 study and the one before output scaling)
 ├── src/
+│   ├── cap_study.py          label cap study (125 vs 150 vs 175, scored against the true remaining life)
 │   ├── preprocessing.py      loading, RUL labels, per-condition normalization, engine split, sliding windows
 │   ├── models.py             LSTM, CNN-BiLSTM and Transformer with standardized output, build_model()
 │   ├── train.py              shared data preparation and training (NASA loss, test-like validation, restart guard)
@@ -317,6 +338,8 @@ Inference does not depend on `config.yaml`: the architecture is read from the ch
 - [ ] ONNX export, so the online demo can also score new data in the browser
 - [ ] Docker image for the API
 - [ ] A better range for engines the networks agree on (78% coverage instead of 80%)
+- [x] Label cap study (125 vs 150 vs 175): a trade-off; 125 kept
+- [ ] A two-stage model: the 125-cap ensemble near failure, a higher-cap model to estimate how long healthy engines last
 
 ## License
 
