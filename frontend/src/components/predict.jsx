@@ -1,6 +1,6 @@
 /* Predict: RUL from an engine's recent sensor history (POST /api/predict) */
 import { useState } from 'react';
-import { STATIC, STATIC_PREDICT, getJson, postJson, useApi, withDataset } from '../api.js';
+import { BROWSER_PREDICT, STATIC, getJson, postJson, useApi, withDataset } from '../api.js';
 import { downloadText, engineCycles, ensembleLabel, fmtRange, parseCycles, toCsv } from '../utils.js';
 import { FLOW_BLEED_SENSORS, SETTING_FIELDS, TEMP_PRESSURE_SENSORS } from '../fields.js';
 import { RulGauge } from './charts.jsx';
@@ -166,7 +166,7 @@ export default function PredictPage({ dataset }) {
   const level = Math.round((ensemble?.range_level ?? 0.8) * 100);
   const parsed = mode === 'history' && text.trim() ? parseCycles(text, features) : null;
   const filled = features.filter((f) => values[f] !== undefined && values[f] !== '' && Number.isFinite(Number(values[f]))).length;
-  const canSubmit = !STATIC && !busy && (mode === 'history' ? Boolean(parsed?.cycles) : filled === features.length);
+  const canSubmit = !busy && (mode === 'history' ? Boolean(parsed?.cycles) : filled === features.length);
 
   const reset = () => { setResult(null); setError(null); };
   const switchMode = (m) => { setMode(m); reset(); };
@@ -222,7 +222,7 @@ export default function PredictPage({ dataset }) {
         </div>
       </div>
 
-      {STATIC && <div className="note warn" style={{ marginBottom: 16 }}>{STATIC_PREDICT}</div>}
+      {STATIC && <div className="note" style={{ marginBottom: 16 }}>{BROWSER_PREDICT}</div>}
 
       <div className="predict-grid">
         <div className="card terminal-card">

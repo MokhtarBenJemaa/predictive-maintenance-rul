@@ -5,15 +5,21 @@ import { useEffect, useState } from 'react';
 const BASE = import.meta.env.VITE_API_URL ?? '/api';
 
 // Static build (VITE_STATIC=1, the GitHub Pages demo): no server; every GET reads a JSON file that
-// app/export_static.py wrote from the real API. Predictions on new data need the API, so POST fails.
+// app/export_static.py wrote from the real API, and POST /predict runs the exported model in the
+// browser (browserModel.js).
 export const STATIC = Boolean(import.meta.env.VITE_STATIC);
 
 const OFFLINE = STATIC
   ? 'Could not load the demo data.'
   : 'The API is not responding. Start it with: python app/api.py';
 
-export const STATIC_PREDICT =
-  'This online demo has no server, so it cannot score new data. Run the project locally (python app/api.py) to use Predict.';
+export const BROWSER_PREDICT =
+  'This online demo has no server: the model runs in your browser instead. It is the deployed ensemble, '
+  + 'exported to ONNX with its normalization and range. The first prediction downloads it (6 MB) and the '
+  + 'ONNX runtime, so it takes a few seconds; the next ones are instant.';
+
+/** A file of the static demo's data/ folder. */
+export const dataUrl = (file) => `${import.meta.env.BASE_URL}data/${file}`;
 
 /** Where the static build keeps the answer to an API path (the same mapping as app/export_static.py). */
 export function staticPath(path) {
@@ -23,14 +29,18 @@ export function staticPath(path) {
   const file = engine ? `engines/${dataset}/${engine[1]}.json`
     : route === '/health' ? 'health.json'
       : `${route.slice(1)}-${dataset}.json`;
-  return `${import.meta.env.BASE_URL}data/${file}`;
+  return dataUrl(file);
 }
 
 /** API path with the test set as a query parameter. */
 export const withDataset = (path, dataset) => `${path}?dataset=${dataset}`;
 
 async function request(path, options) {
-  if (STATIC && options?.method === 'POST') throw new Error(STATIC_PREDICT);
+  if (STATIC && options?.method === 'POST') {
+    if (path !== '/predict') throw new Error('Not available in this demo.');
+    const { predictInBrowser } = await import('./browserModel.js');
+    return predictInBrowser(JSON.parse(options.body));
+  }
   let response;
   try {
     response = await fetch(STATIC ? staticPath(path) : BASE + path, options);

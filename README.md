@@ -156,7 +156,7 @@ Since then no run has collapsed, in either study. The runs from before the fix a
 
 <https://mokhtarbenjemaa.github.io/predictive-maintenance-rul/> serves the React dashboard as a static site. GitHub Pages has no server, so the site reads JSON files that [app/export_static.py](app/export_static.py) wrote from the real API: every prediction, range and chart on it is the deployed model's real output. Pick a test set (FD001 to FD004) in the navbar.
 
-The **Predict** page needs the API to score new data, so it is disabled there. Run the project locally to use it.
+The **Predict** page works there too, with no server: the model runs in your browser. [src/onnx_export.py](src/onnx_export.py) exports the deployed model's whole prediction path into one ONNX file: the per-condition normalization, the 40-cycle window, the five networks, their average and the range table. It is built from the Python objects, not rewritten by hand, and the browser runs it with onnxruntime-web ([frontend/src/browserModel.js](frontend/src/browserModel.js) only checks the request and formats the answer like the API). On every test engine, given its full history, its first 7 cycles or a single cycle, it returns the same RUL and range as the Python model (largest difference 0.00003 cycles). The first prediction downloads the model (6 MB) and the ONNX runtime, so it takes a few seconds; the next ones take a fraction of a second.
 
 ## Quickstart
 
@@ -170,7 +170,7 @@ python -m venv venv
 # Windows: .\venv\Scripts\activate      Mac/Linux: source venv/bin/activate
 # Linux only: install the CPU build of PyTorch first, or pip fetches the much larger CUDA build
 pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
-pip install -r requirements-dev.txt      # requirements.txt + pytest
+pip install -r requirements-dev.txt      # requirements.txt + pytest + the ONNX export tools
 
 # optional, to train on an NVIDIA GPU: the CUDA build of the same PyTorch version
 pip install "torch==2.11.0+cu128" --index-url https://download.pytorch.org/whl/cu128
@@ -213,7 +213,7 @@ The React app in [frontend/](frontend/) has four pages and a test-set selector (
 
 - **Dashboard:** status of every engine of the test set with its predicted range, the accuracy summary, and an alert list with CSV export.
 - **Engine detail** (`#/engine/31?ds=FD002`): predicted against true RUL over the engine's whole history with the range shaded, the sensors as the model reads them, and a maintenance recommendation based on the low end of the range.
-- **Predict:** paste or upload recent cycles as CSV and get a prediction with its range.
+- **Predict:** paste or upload recent cycles as CSV and get a prediction with its range (on the live demo, computed in the browser).
 - **Reports:** test metrics and range coverage, the ensemble against its parts, how well the range holds, the benchmark table, error plots and the architecture.
 
 | Endpoint | Returns |
@@ -279,12 +279,13 @@ The test set scores each engine at a random point in its life, not at failure. V
 │   ├── evaluate.py           holdout test-set scoring
 │   ├── baselines.py          gradient-boosting and mean-RUL baselines
 │   ├── experiments.py        seed and hyper-parameter study
-│   └── ensemble.py           builds the deployed ensemble and calibrates its range
+│   ├── ensemble.py           builds the deployed ensemble and calibrates its range
+│   └── onnx_export.py        the deployed model's prediction path as one ONNX file, for the browser
 ├── app/
 │   ├── api.py                Flask API (/api/...)
-│   └── export_static.py      writes the API's answers as JSON for the static demo
+│   └── export_static.py      writes the API's answers as JSON, and the ONNX model, for the static demo
 ├── frontend/                 React + Vite dashboard (see frontend/README.md)
-├── tests/                    pytest: preprocessing, inference, model accuracy, ensemble, API, training
+├── tests/                    pytest: preprocessing, inference, model accuracy, ensemble, API, training, browser model
 ├── config.yaml               data, model and training settings
 └── .github/workflows/ci.yml  CI: Python tests + frontend lint/test/build
 ```
@@ -292,8 +293,8 @@ The test set scores each engine at a random point in its life, not at failure. V
 ## Tests and CI
 
 ```bash
-python -m pytest -q                              # 57 tests
-cd frontend && npm run lint && npm test && npm run build   # 25 tests
+python -m pytest -q                              # 59 tests
+cd frontend && npm run lint && npm test && npm run build   # 28 tests
 ```
 
 The Python tests include accuracy guards on all four test sets, for the single network and for the ensemble, and the range must cover between 65% and 95% of each set's engines. They also check, among other things, that:
@@ -303,7 +304,8 @@ The Python tests include accuracy guards on all four test sets, for the single n
 - predictions are deterministic, and a checkpoint from a different architecture is rejected;
 - a collapsed run is restarted;
 - the ensemble's prediction is exactly the average (or blend) of its parts, and every range contains its prediction;
-- the API serves every test set, and its per-engine trajectories end at the same prediction as the fleet view.
+- the API serves every test set, and its per-engine trajectories end at the same prediction as the fleet view;
+- the browser model (ONNX) gives the same RUL and range as the Python ensemble, down to a single cycle of history.
 
 GitHub Actions runs both suites on every push.
 
@@ -335,7 +337,7 @@ Inference does not depend on `config.yaml`: the architecture is read from the ch
 - [x] Engine-dependent range (model disagreement)
 - [x] Static online demo (GitHub Pages)
 - [x] Label cap study (125 vs 150 vs 175): a trade-off; 125 kept
-- [ ] ONNX export, so the online demo can also score new data in the browser
+- [x] ONNX export: the online demo's Predict page runs the model in the browser
 - [ ] Docker image for the API
 - [ ] A better range for engines the networks agree on (78% coverage instead of 80%)
 - [ ] A two-stage model: the 125-cap ensemble near failure, a higher-cap model to estimate how long healthy engines last

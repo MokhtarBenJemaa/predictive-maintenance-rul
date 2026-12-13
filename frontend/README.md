@@ -29,12 +29,14 @@ To call an API hosted elsewhere, build with `VITE_API_URL=https://host/api npm r
 
 ```bash
 npm run build:pages                                        # dist-pages/, base /predictive-maintenance-rul/
-python ../app/export_static.py --out dist-pages/data       # the API's answers as JSON files
+python ../app/export_static.py --out dist-pages/data       # the API's answers as JSON files + the ONNX model
 ```
 
 `npm run build:pages` uses Vite's `pages` mode (`.env.pages` sets `VITE_STATIC=1`): `src/api.js` then reads
-`data/*.json` (see `staticPath`) instead of calling the API, and the Predict page is disabled, since scoring new
-data needs the server.
+`data/*.json` (see `staticPath`) instead of calling the API. Scoring new data needs the model, so on the Predict
+page `POST /predict` runs in the browser instead (`src/browserModel.js`): onnxruntime-web runs `data/model.onnx`, the
+deployed model's whole prediction path exported by `src/onnx_export.py`, and `data/predict.json` gives the columns,
+limits and thresholds of the API. The runtime and the model load on the first prediction only.
 
 ## Checks
 
