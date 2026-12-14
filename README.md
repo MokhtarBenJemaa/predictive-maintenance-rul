@@ -10,6 +10,14 @@
 
 **Live demo:** <https://mokhtarbenjemaa.github.io/predictive-maintenance-rul/> (the dashboard on the four holdout test sets; see [Live demo](#live-demo) for what it can and cannot do).
 
+![Engine detail page: the predicted remaining life of FD002 test engine 65 after each of its 367 cycles, against the true remaining life, with the 80% range shaded](images/engine-detail.png)
+
+*FD002 test engine 65, which switches between six flight conditions: the model's prediction after each of its 367 recorded cycles (blue) against the true remaining life (orange). Early in life it stays just under 125, the training label cap, because the sensors show no wear yet; near failure it follows the truth, with the 80% range shaded. Final prediction: 10 cycles (range 10–19); true answer: 11.*
+
+| Fleet overview (FD002) | Prediction, computed in the browser | Test-set report (FD002) |
+| :-: | :-: | :-: |
+| ![Fleet overview: the 259 FD002 test engines colored by status](images/dashboard.png) | ![Predict page: a 196-cycle history scored in the browser, 9 cycles left, range 9–17](images/predict.png) | ![Reports page: NASA score, RMSE, MAE and range coverage on FD002, and the ensemble against its parts](images/reports.png) |
+
 **Predictive maintenance** means servicing equipment just before it would fail, rather than on a fixed schedule or after a breakdown. This project estimates the **Remaining Useful Life (RUL)** of a turbofan engine, the number of operating cycles left before failure. It reads the engine's recent sensor readings (temperatures, pressures, fan speeds) and runs them through an ensemble of five Transformer networks. Each prediction comes with an 80% range, calibrated on engines kept aside for that purpose.
 
 One model covers all four CMAPSS sub-datasets. FD002 and FD004 switch between six flight conditions, so each sensor is normalized within its operating condition before the model sees it.
@@ -285,6 +293,7 @@ The test set scores each engine at a random point in its life, not at failure. V
 │   ├── api.py                Flask API (/api/...)
 │   └── export_static.py      writes the API's answers as JSON, and the ONNX model, for the static demo
 ├── frontend/                 React + Vite dashboard (see frontend/README.md)
+├── images/                   README screenshots of the live demo
 ├── tests/                    pytest: preprocessing, inference, model accuracy, ensemble, API, training, browser model
 ├── config.yaml               data, model and training settings
 └── .github/workflows/ci.yml  CI: Python tests + frontend lint/test/build
