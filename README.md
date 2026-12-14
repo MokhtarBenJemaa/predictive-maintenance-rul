@@ -8,15 +8,15 @@
 ![React](https://img.shields.io/badge/React-20232A?style=flat&logo=react&logoColor=61DAFB)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**Live demo:** <https://mokhtarbenjemaa.github.io/predictive-maintenance-rul/> (the dashboard on the four holdout test sets; see [Live demo](#live-demo) for what it can and cannot do).
+**Live demo:** <https://mokhtarbenjemaa.github.io/predictive-maintenance-rul/>: estimate an engine's remaining life from its sensor history, computed in your browser, and see how accurate the model is on NASA's test engines (see [Live demo](#live-demo) for what it can and cannot do).
 
-![Engine detail page: the predicted remaining life of FD002 test engine 65 after each of its 367 cycles, against the true remaining life, with the 80% range shaded](images/engine-detail.png)
+![Predict page: the last 40 cycles of a test engine near failure give an estimate of 7 cycles, 80% range 7 to 15; NASA's answer is 8](images/predict.png)
 
-*FD002 test engine 65, which switches between six flight conditions: the model's prediction after each of its 367 recorded cycles (blue) against the true remaining life (orange). Early in life it stays just under 125, the training label cap, because the sensors show no wear yet; near failure it follows the truth, with the 80% range shaded. Final prediction: 10 cycles (range 10–19); true answer: 11.*
+*The Predict page: the last 40 cycles of FD001 test engine 68, estimated in the browser. 7 cycles left (80% range 7–15), so plan the overhaul now; NASA's answer file says 8.*
 
-| Fleet overview (FD002) | Prediction, computed in the browser | Test-set report (FD002) |
-| :-: | :-: | :-: |
-| ![Fleet overview: the 259 FD002 test engines colored by status](images/dashboard.png) | ![Predict page: a 196-cycle history scored in the browser, 9 cycles left, range 9–17](images/predict.png) | ![Reports page: NASA score, RMSE, MAE and range coverage on FD002, and the ensemble against its parts](images/reports.png) |
+![Accuracy page on the FD002 test set: estimate against answer for all 259 engines, and engine 65's estimate after each of its 367 cycles against its actual remaining life](images/accuracy.png)
+
+*The Accuracy page on FD002, whose engines switch between six flight conditions. Left: the estimate against NASA's answer for each of the 259 test engines (orange: the answer falls outside the 80% range). Right: what the model would have said after each of engine 65's 367 recorded cycles. Early in life the estimate stays just under 125, the training label cap, because the sensors show no wear yet; near failure it follows the actual remaining life. Final estimate: 10 cycles (range 10–19); actual: 11.*
 
 **Predictive maintenance** means servicing equipment just before it would fail, rather than on a fixed schedule or after a breakdown. This project estimates the **Remaining Useful Life (RUL)** of a turbofan engine, the number of operating cycles left before failure. It reads the engine's recent sensor readings (temperatures, pressures, fan speeds) and runs them through an ensemble of five Transformer networks. Each prediction comes with an 80% range, calibrated on engines kept aside for that purpose.
 
@@ -27,7 +27,7 @@ The project includes:
 - a reproducible training pipeline that runs on a CPU or a GPU;
 - a seed and hyper-parameter study (LSTM, CNN-BiLSTM and Transformer) with simple baselines;
 - the deployed ensemble with its calibrated, engine-dependent RUL range;
-- a Flask API and a React dashboard, also online as a static demo;
+- a Flask API and a React web app, also online as a static demo where the model runs in the browser;
 - tests that guard the model's accuracy in CI.
 
 ## Results
@@ -162,9 +162,14 @@ Since then no run has collapsed, in either study. The runs from before the fix a
 
 ## Live demo
 
-<https://mokhtarbenjemaa.github.io/predictive-maintenance-rul/> serves the React dashboard as a static site. GitHub Pages has no server, so the site reads JSON files that [app/export_static.py](app/export_static.py) wrote from the real API: every prediction, range and chart on it is the deployed model's real output. Pick a test set (FD001 to FD004) in the navbar.
+<https://mokhtarbenjemaa.github.io/predictive-maintenance-rul/> serves the React app as a static site, with two pages:
 
-The **Predict** page works there too, with no server: the model runs in your browser. [src/onnx_export.py](src/onnx_export.py) exports the deployed model's whole prediction path into one ONNX file: the per-condition normalization, the 40-cycle window, the five networks, their average and the range table. It is built from the Python objects, not rewritten by hand, and the browser runs it with onnxruntime-web ([frontend/src/browserModel.js](frontend/src/browserModel.js) only checks the request and formats the answer like the API). On every test engine, given its full history, its first 7 cycles or a single cycle, it returns the same RUL and range as the Python model (largest difference 0.00003 cycles). The first prediction downloads the model (6 MB) and the ONNX runtime, so it takes a few seconds; the next ones take a fraction of a second.
+- **Predict** (the home page): load one of two sample engines or your own CSV, and get the remaining life with its 80% range and what to do about it. The samples are the last 40 cycles of two FD001 test engines, one healthy and one near failure (also in [examples/](examples/)), so the page can check the estimate against NASA's answer. They were picked as clear cases, and both answers fall inside their range; the Accuracy page shows every test engine, misses included.
+- **Accuracy:** the deployed model on each of the four test sets (FD001 to FD004): headline figures, the estimate against the answer for every engine, any engine's estimate cycle by cycle, and the details behind them (all engines as a table, early against late errors, the ensemble, the range, the design study).
+
+GitHub Pages has no server, so the Accuracy page reads JSON files that [app/export_static.py](app/export_static.py) wrote from the real API: every prediction, range and chart on it is the deployed model's real output.
+
+The **Predict** page needs no server either: the model runs in your browser. [src/onnx_export.py](src/onnx_export.py) exports the deployed model's whole prediction path into one ONNX file: the per-condition normalization, the 40-cycle window, the five networks, their average and the range table. It is built from the Python objects, not rewritten by hand, and the browser runs it with onnxruntime-web ([frontend/src/browserModel.js](frontend/src/browserModel.js) only checks the request and formats the answer like the API). On every test engine, given its full history, its first 7 cycles or a single cycle, it returns the same RUL and range as the Python model (largest difference 0.00003 cycles). The first prediction downloads the model (6 MB) and the ONNX runtime, so it takes a few seconds; the next ones take a fraction of a second.
 
 ## Quickstart
 
@@ -189,7 +194,7 @@ pip install "torch==2.11.0+cu128" --index-url https://download.pytorch.org/whl/c
 ```bash
 python app/api.py                        # Flask API on http://127.0.0.1:5000
 
-# in a second terminal: React dashboard on http://localhost:5173 (proxies /api to the Flask server)
+# in a second terminal: the React app on http://localhost:5173 (proxies /api to the Flask server)
 cd frontend && npm ci && npm run dev
 ```
 
@@ -215,14 +220,12 @@ python src/ensemble.py --build-only      # the chosen configuration's 5 runs -> 
 
 The study runs 2 trainings at a time on a GPU and 3 on a CPU; set the number with `--workers`. It trains 5 seeds of the configuration that wins on validation, and those five runs become the ensemble's networks: `ensemble.py` only calibrates the blend and the range (a few minutes). Without `--build-only`, it first trains any missing run.
 
-## Web dashboard and API
+## Web app and API
 
-The React app in [frontend/](frontend/) has four pages and a test-set selector (FD001 to FD004) in the navbar. Every number on them comes from the API.
+The React app in [frontend/](frontend/) has two pages. Every number on them comes from the API.
 
-- **Dashboard:** status of every engine of the test set with its predicted range, the accuracy summary, and an alert list with CSV export.
-- **Engine detail** (`#/engine/31?ds=FD002`): predicted against true RUL over the engine's whole history with the range shaded, the sensors as the model reads them, and a maintenance recommendation based on the low end of the range.
-- **Predict:** paste or upload recent cycles as CSV and get a prediction with its range (on the live demo, computed in the browser).
-- **Reports:** test metrics and range coverage, the ensemble against its parts, how well the range holds, the benchmark table, error plots and the architecture.
+- **Predict** (`#/`): two sample engines, or upload, paste or drop your own CSV. The answer: the remaining life, its 80% range on a scale from critical to healthy, and a maintenance recommendation based on the low end of the range. For a sample, it also shows NASA's answer and whether it falls inside the range. On the live demo the estimate is computed in the browser.
+- **Accuracy** (`#/accuracy/65?ds=FD002`): one test set at a time (FD001 to FD004). Headline figures (typical error, range coverage, estimates within 10 cycles, RMSE), the estimate against the answer for every engine (click a dot to open that engine), and the chosen engine's estimate after each recorded cycle, with its range. Below, in collapsible sections: all engines as a table, the error histogram, the ensemble against its parts, how well the range holds, the design study and how the model works. Links to the old pages (`#/dashboard`, `#/engine/31`, `#/reports`) open here.
 
 | Endpoint | Returns |
 | :-- | :-- |
@@ -234,7 +237,7 @@ The React app in [frontend/](frontend/) has four pages and a test-set selector (
 
 `dataset` defaults to FD001. The range comes as `rul_low` and `rul_high`; `rul_high` is `null` when the range has no upper end.
 
-`/api/predict` needs 17 columns for each cycle: the 3 operating settings (`setting_1` to `setting_3`, which identify the flight condition) and the 14 sensors listed in `config.yaml`. [aircraft_telemetry_template.csv](aircraft_telemetry_template.csv) is an empty template with those columns. Send at least 40 cycles. With fewer, the history is padded by repeating its first cycle, and the response includes a warning. A single cycle is accepted, but its prediction is much less accurate.
+`/api/predict` needs 17 columns for each cycle: the 3 operating settings (`setting_1` to `setting_3`, which identify the flight condition) and the 14 sensors listed in `config.yaml`. [aircraft_telemetry_template.csv](aircraft_telemetry_template.csv) is an empty template with those columns, and [examples/](examples/) has two filled-in files of 40 cycles (a healthy engine and one near failure). Send at least 40 cycles. With fewer, the history is padded by repeating its first cycle, and the response includes a warning. A single cycle is accepted, but its prediction is much less accurate.
 
 ```bash
 curl -X POST http://127.0.0.1:5000/api/predict -H "Content-Type: application/json" \
@@ -292,7 +295,8 @@ The test set scores each engine at a random point in its life, not at failure. V
 ├── app/
 │   ├── api.py                Flask API (/api/...)
 │   └── export_static.py      writes the API's answers as JSON, and the ONNX model, for the static demo
-├── frontend/                 React + Vite dashboard (see frontend/README.md)
+├── frontend/                 React + Vite web app: Predict and Accuracy pages (see frontend/README.md)
+├── examples/                 two 40-cycle sensor histories (FD001 test engines 55 and 68) to try the Predict page
 ├── images/                   README screenshots of the live demo
 ├── tests/                    pytest: preprocessing, inference, model accuracy, ensemble, API, training, browser model
 ├── config.yaml               data, model and training settings
@@ -303,7 +307,7 @@ The test set scores each engine at a random point in its life, not at failure. V
 
 ```bash
 python -m pytest -q                              # 59 tests
-cd frontend && npm run lint && npm test && npm run build   # 28 tests
+cd frontend && npm run lint && npm test && npm run build   # 30 tests
 ```
 
 The Python tests include accuracy guards on all four test sets, for the single network and for the ensemble, and the range must cover between 65% and 95% of each set's engines. They also check, among other things, that:
@@ -337,7 +341,7 @@ Inference does not depend on `config.yaml`: the architecture is read from the ch
 - [x] CMAPSS loading, sliding windows, NASA-score loss
 - [x] One shared inference path; self-describing, strictly loaded checkpoints
 - [x] Test-like validation, multi-seed study, baselines
-- [x] Flask API and React dashboard; Python and frontend tests in CI
+- [x] Flask API and React web app; Python and frontend tests in CI
 - [x] Stable training: standardized output and a restart guard for collapsed runs
 - [x] Ensemble with a calibrated 80% RUL range
 - [x] All four sub-datasets in one model, with per-condition normalization
@@ -347,6 +351,7 @@ Inference does not depend on `config.yaml`: the architecture is read from the ch
 - [x] Static online demo (GitHub Pages)
 - [x] Label cap study (125 vs 150 vs 175): a trade-off; 125 kept
 - [x] ONNX export: the online demo's Predict page runs the model in the browser
+- [x] A simpler demo: Predict as the home page, with sample engines; one Accuracy page for the test-set results
 - [ ] Docker image for the API
 - [ ] A better range for engines the networks agree on (78% coverage instead of 80%)
 - [ ] A two-stage model: the 125-cap ensemble near failure, a higher-cap model to estimate how long healthy engines last

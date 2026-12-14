@@ -13,12 +13,6 @@ export function configLabel(name) {
   return `${modelName(m[1])} · window ${m[2]} · ${m[3] === 'd' ? 'width' : 'hidden'} ${m[4]}`;
 }
 
-/** How the deployed ensemble combines its parts, e.g. "5 × Transformer" or "5 × LSTM + gradient boosting". */
-export function ensembleLabel(ensemble, modelType) {
-  const base = `${ensemble ? `${ensemble.networks} × ` : ''}${modelName(modelType)}`;
-  return ensemble?.gradient_boosting_weight > 0 ? `${base} + gradient boosting` : base;
-}
-
 /**
  * Parses CSV text (header row with feature names, one row per cycle, oldest first) into
  * the API's cycle objects. Extra columns are ignored. Returns { cycles } or { error }.
@@ -67,8 +61,6 @@ export function engineCycles(engine, features) {
   const n = engine.cycles.length;
   return Array.from({ length: n }, (_, i) => Object.fromEntries(features.map((f) => [f, engine.sensors[f][i]])));
 }
-
-export const fmtSigned = (v, digits = 0) => `${v > 0 ? '+' : ''}${Number(v).toFixed(digits)}`;
 
 /** A RUL range as text: "25–45", or "≥ 98" when it has no upper end (the engine still looks healthy). */
 export function fmtRange(low, high) {

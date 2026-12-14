@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { configLabel, ensembleLabel, modelName, parseCycles, toCsv } from './utils.js';
+import { configLabel, fmtRange, inRange, modelName, parseCycles, toCsv } from './utils.js';
 
 const FEATURES = ['setting_1', 'sensor_2', 'sensor_11'];
 
@@ -55,10 +55,20 @@ describe('model names', () => {
     expect(configLabel('lstm_w30_h64')).toBe('LSTM · window 30 · hidden 64');
     expect(configLabel('cnn_lstm_w40_h64')).toBe('CNN-BiLSTM · window 40 · hidden 64');
   });
+});
 
-  it('mentions gradient boosting only when the ensemble gives it weight', () => {
-    expect(ensembleLabel({ networks: 5, gradient_boosting_weight: 0 }, 'transformer')).toBe('5 × Transformer');
-    expect(ensembleLabel({ networks: 5, gradient_boosting_weight: 0.4 }, 'lstm')).toBe('5 × LSTM + gradient boosting');
-    expect(ensembleLabel(null, 'cnn_lstm')).toBe('CNN-BiLSTM');
+describe('ranges', () => {
+  it('writes a range, open-ended when it has no upper end', () => {
+    expect(fmtRange(7, 15)).toBe('7–15');
+    expect(fmtRange(112, null)).toBe('≥ 112');
+    expect(fmtRange(null, null)).toBe('');
+  });
+
+  it('tells whether a value is inside a range whose upper end may be open', () => {
+    expect(inRange(8, 7, 15)).toBe(true);
+    expect(inRange(16, 7, 15)).toBe(false);
+    expect(inRange(400, 112, null)).toBe(true);
+    expect(inRange(100, 112, null)).toBe(false);
+    expect(inRange(10, null, null)).toBe(false);
   });
 });

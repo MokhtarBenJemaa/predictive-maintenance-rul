@@ -1,15 +1,19 @@
-# Engine RUL Monitor: the dashboard (React + Vite)
+# Engine RUL Monitor: the web app (React + Vite)
 
-Web UI for the RUL model. Every number comes from the Flask API (`app/api.py`); nothing is generated in the browser.
-The navbar picks the holdout test set (FD001 to FD004); it is kept in the URL (`#/engine/31?ds=FD002`) and sent to
-the API as `?dataset=`.
+Web UI for the RUL model. Every number comes from the Flask API (`app/api.py`), or on the static demo from the
+API's answers saved as JSON and the model exported to ONNX (see below). Two pages, with hash routing:
 
 | Page | Data |
 |---|---|
-| Dashboard | `/api/fleet`, `/api/metrics`: status and RUL range of every test engine, accuracy summary, CSV export |
-| Engine Detail (`#/engine/<id>`) | `/api/engines/<id>`: prediction and range vs truth over the engine's history, normalized sensor trends |
-| Predict | `POST /api/predict`: paste/upload a CSV of recent cycles (or one cycle, with an accuracy warning) |
-| Reports | `/api/metrics`, `/api/health`: test metrics, ensemble and range coverage, benchmark over seeds, error plots, architecture |
+| Predict (`#/`, the home page) | `POST /api/predict`: two sample engines (the last 40 cycles of FD001 test engines 55 and 68, read from `/api/engines/<id>`, so the answer can be checked) or your own CSV, uploaded, pasted or dropped |
+| Accuracy (`#/accuracy/<id>?ds=FD002`) | `/api/fleet`, `/api/metrics`, `/api/engines/<id>`, `/api/health`: headline figures, estimate against answer for every engine, one engine's estimate cycle by cycle, and collapsible details (all engines, error histogram, ensemble, range coverage, design study, the model) |
+
+The test set (FD001 to FD004) is picked with the tabs on the Accuracy page, kept in the URL and sent to the API as
+`?dataset=`. Old links (`#/dashboard`, `#/engine/<id>`, `#/reports`) open the Accuracy page.
+
+The code: `src/App.jsx` (routing, header), `src/components/predict.jsx`, `src/components/accuracy.jsx`,
+`src/components/charts.jsx` (SVG charts with hover tooltips, sized to their container), `src/styles.css`. The fonts
+(Newsreader, IBM Plex Sans and Mono) are bundled from npm, so the page makes no third-party requests.
 
 ## Run
 

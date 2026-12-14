@@ -13,11 +13,6 @@ const OFFLINE = STATIC
   ? 'Could not load the demo data.'
   : 'The API is not responding. Start it with: python app/api.py';
 
-export const BROWSER_PREDICT =
-  'This online demo has no server: the model runs in your browser instead. It is the deployed ensemble, '
-  + 'exported to ONNX with its normalization and range. The first prediction downloads it (6 MB) and the '
-  + 'ONNX runtime, so it takes a few seconds; the next ones are instant.';
-
 /** A file of the static demo's data/ folder. */
 export const dataUrl = (file) => `${import.meta.env.BASE_URL}data/${file}`;
 
